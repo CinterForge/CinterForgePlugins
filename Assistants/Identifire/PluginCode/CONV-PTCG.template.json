@@ -1,0 +1,84 @@
+{
+  "id": "CONV-PTCG",
+  "name": "Pokémon Conversation",
+  "title": "Pokémon Conversation",
+  "description": "Cinter CONV conversation card template.",
+  "kind": "conversation",
+  "pluginType": "template-card",
+  "cardType": "conversation-card",
+  "workspaceRoles": [
+    "template",
+    "collection",
+    "forge",
+    "cinter"
+  ],
+  "aliases": [
+    "CONV-PTCG"
+  ],
+  "templatePlugin": {
+    "id": "CONV-PTCG",
+    "name": "Pokémon Conversation",
+    "label": "Pokémon Conversation",
+    "description": "Cinter CONV conversation card template.",
+    "kind": "conversation",
+    "pluginType": "template-card",
+    "cardType": "conversation-card",
+    "workspaceRoles": [
+      "template",
+      "collection",
+      "forge",
+      "cinter"
+    ],
+    "aliases": [
+      "CONV-PTCG"
+    ],
+    "priority": 6
+  },
+  "plugin": {
+    "id": "CONV-PTCG",
+    "name": "Pokémon Conversation",
+    "version": "1.0",
+    "pluginType": "template-card",
+    "cardType": "conversation-card",
+    "kind": "conversation",
+    "card_type": "CONV",
+    "conv_type": "CONV-PTCG",
+    "workspace": "Cinter"
+  },
+  "template": {
+    "template_id": "CONV-PTCG",
+    "template_family": "CONV",
+    "card_type": "CONV",
+    "conv_type": "CONV-PTCG",
+    "default_artwork": "ArtworkPlaceholder"
+  },
+  "display": {
+    "title": "Pokémon Conversation",
+    "summary": "Saved Cinter conversation",
+    "number": "auto-uci-number",
+    "rag": "POKEMN",
+    "data": "PTCG"
+  },
+  "rag": {
+    "enabled": true,
+    "publisher": "POKEMN",
+    "name": "POKEMN",
+    "data": "PTCG",
+    "game": "pokemon",
+    "packs": [
+      "POKEMN.strategy.v1"
+    ]
+  },
+  "conversation": {
+    "schema_version": "1.0",
+    "payload_kind": "conversation"
+  },
+  "save_contract": {
+    "card_category": "CONV",
+    "card_section": "CONV",
+    "card_folder": "CONV",
+    "uci_type_code": "CONV",
+    "cf_card_type": "conversation-card",
+    "kind": "conversation"
+  }
+}

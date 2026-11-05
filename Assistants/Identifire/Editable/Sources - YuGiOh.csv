@@ -1,0 +1,2 @@
+﻿Enabled,Source ID,Kind,Location,Recursive,Notes
+TRUE,pokemon-registry,file,Builds/Registry/POKEMN/PokemonCompact.jsonl,FALSE,Generated POKEMN compact Registry data.

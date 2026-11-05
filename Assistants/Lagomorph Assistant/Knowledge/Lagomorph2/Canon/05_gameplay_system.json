@@ -1,0 +1,58 @@
+{
+  "game": "Lagomorph",
+  "genre": [
+    "strategy",
+    "economy",
+    "warfare"
+  ],
+  "resources": [
+    "money",
+    "population",
+    "workers",
+    "food",
+    "income"
+  ],
+  "production_chain": [
+    "food",
+    "oil_refinery",
+    "factory",
+    "seaport",
+    "airport"
+  ],
+  "units": {
+    "land": [
+      "infantry",
+      "artillery",
+      "jeep",
+      "tank",
+      "repair_unit"
+    ],
+    "sea": [
+      "fishing_boat",
+      "transport",
+      "submarine",
+      "battleship",
+      "aircraft_carrier"
+    ],
+    "air": [
+      "fighter",
+      "bomber"
+    ]
+  },
+  "core_actions": [
+    "purchase",
+    "place",
+    "move",
+    "group",
+    "attack",
+    "bomb",
+    "repair"
+  ],
+  "core_loop": [
+    "review economy",
+    "purchase units",
+    "expand territory",
+    "move units",
+    "attack enemies"
+  ]
+}

@@ -1,0 +1,10 @@
+﻿Field / Stage,Meaning
+Purpose,"RAG Topics is the authoritative catalog. Each topic points to its own editable workbook, workbook adapter, scraper/builder, normalized output, source manifest, runtime manifest, owning pack, and conversation template."
+Minecraft / CraftMaster,rag/minecraft/Minecraft_RAG.xlsx is the real CraftMaster corpus and uses the full version-pinned Minecraft builder.
+Other 1.0 topics,"Magic, YuGiOh, Pokemon, and Cinter have complete working build/runtime contracts. Their workbooks intentionally contain Minecraft data marked as stand-in/example until each final scraper is implemented."
+Stable IDs,"Use topic_id, corpus_id, pack card ID, template ID, and record IDs for relationships. Never join by display names or filenames."
+Re-scrape/rebuild,"Run each topic's build_<topic>_rag.py. It reads or scrapes source, normalizes records, writes records.jsonl, sources.json, manifest.json, and build_report.json."
+Replace stand-in source,"Replace only scrape_<topic>_source_records() in the topic workbook adapter/builder. Keep output schema, IDs, and file locations stable."
+Build-time,"Build all enabled topic corpora, validate unique IDs, emit normalized JSONL/manifests, and embed those artifacts into the owning installed pack."
+Runtime,CinterSteam remains authoritative for installed/platform-compatible packs. Runtime loads a corpus only when its owning pack is installed and usable.
+Spreadsheet role,"This workbook is the registry. Topic content lives in each topic workbook so every source can be independently re-scraped, normalized, reviewed, and rebuilt."

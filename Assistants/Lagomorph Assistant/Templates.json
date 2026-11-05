@@ -1,0 +1,51 @@
+{
+  "schema": "cinterforge.assistant.templates.v1",
+  "assistant_id": "lagomorph",
+  "template_source": {
+    "kind": "assistant_local",
+    "root": "Artwork"
+  },
+  "templates": [
+    {
+      "template_id": "CONV-LAGOMORPH",
+      "kind": "assistant-card",
+      "pack_id": "LagomorphPack",
+      "source_root": "Assistant Card",
+      "source_files": [
+        "CONV-LAGOMORPH.psd"
+      ]
+    },
+    {
+      "template_id": "Lagomorph",
+      "kind": "experience-card-family",
+      "pack_id": "LagomorphPack",
+      "source_root": "Cards",
+      "source_files": [
+        "Lagomorph.psd",
+        "Lagomorph-Food.psd",
+        "Lagomorph-Item.psd",
+        "Lagomorph-Land.psd",
+        "Lagomorph-Vehicle.psd",
+        "Lagomorph-Warrior.psd"
+      ]
+    },
+    {
+      "template_id": "PACK-Lagomorph",
+      "kind": "pack-card",
+      "pack_id": "LagomorphPack",
+      "source_root": "Packs/Lagomorph",
+      "source_files": [
+        "PACK-Lagomorph.psd"
+      ]
+    },
+    {
+      "template_id": "PACK-Lagomorph-2",
+      "kind": "pack-card",
+      "pack_id": "LagomorphPack",
+      "source_root": "Packs/Lagomorph",
+      "source_files": [
+        "PACK-Lagomorph 2.psd"
+      ]
+    }
+  ]
+}

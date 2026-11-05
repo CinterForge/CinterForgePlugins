@@ -1,0 +1,502 @@
+AGOMORP-
+BY ICS
+
+ABOUT THE GAME
+Lagomorph is a tactical war- fare game where you are re-
+sponsible for the outcome
+and success of your army. Your goal is to overtake the
+"eoan"" une enemy colony. You begin as the leader of a small colony. To achieve your goal, you must expand your population and money and use them to support an army to crush your opponent. Money is gained by build- ing production units such as factories, airports and seaports. In addition, planting food and deploying fishing boats facilitates income and helps your population grow. Within the pro- duction units you can create weapons of mass destruction such as battleships, bombers, and jeeps. Using the force of your newly built army, you can claim new territory and destroy the op- posing player's combat units in realistic battles. If you are successful, you will be a step closer to the taking of your home planet. THE LAGOMORPHSTORY
+
+In a parallel galaxy, hundreds of light years away a civilization simi- lar to ours has developed. How-
+ever, natural selection has allowed
+H a different mammal to dominate.
+These mammals have adapted easily to their changing environment and re- produced at a phenomenal rate. Collectively they call themselves Lagomorphs*.
+Most Lagomorphs are peaceful crea- tures with long ears and fuzzy tails. Their civili- zation developed rapidly due to their amicable and cooperative nature. This progress has al- lowed them to expand across their entire home planet, Lagomorphia, as well as the four neigh- boring planets of their solar system.
+Upon colonization of the fourth planet, Leprodea, several problems began to arise. *Lagomorph: any of an order of gnawing mammals having two pairs of incisors in the upper and lower jaws, one behind the other and comprising the rabbits, hares and pikas.
+
+-7**1
+
+The population growth had reached an unac-ganized an army and under your leadership ceptable rate. Before long, there was insuffi-are ready to fight. The plan is to take over the cient room to grow food and build homes. Many planets, starting with the fourth, Leporidea, inhabitants could not support their families and where the least resistance is expected. The turned to crime. Detention centers became D-day is here and now it is all up to you ... overcrowded and there was no more room for new facilities.
+
+As a result, The High Council of Lagomorphia was forced to take drastic action. GETTING STARTED They rid their four planets of all criminals. All Lagomorphs believed to be participating in ille- Launching Lagomorph: gal activities were sentenced to live in exile on the fifth planet, Mixamosia. Although this planet can support life, little grows there. The Lagomorph files are compressed on the disk contained in this package. To use them, they must be decompressed. This is This system worked for several years. done by double-clicking on the icon which ap- The crime rate dropped and the streets were pears when you boot up the disk. Follow the safe again. On Mixamosia, however, the situ- directions given by the installer program to ation was quite different. The planet was over-place Lagomorph onto your hard drive. crowded with criminals and anarchy ruled.
+Once you have Lagomorph on your The Lagomorphs of Mixamosia longed hard drive, starting the game is simple. Set your to return to their home planets. They have or-monitor to 16 colors using the Monitors Con-
+2**.*
+
+trol Panel. Double-click on the Lagomorphicon the battle will take place is chosen by actually and a passkey window will appear. This win- clicking on the planet in the background pic-
+dow has several symbols, and a page number ture. This will highlight the selected planet and
+of this manual. Select the symbols in the same display the planets name. The one player order as they appear on the manual page. game must start on Leporidae, which is the Press Done when completed or Clear to start nearest planet to Mixamosia. If you
+
+over. QUIT do not want to begin a game, click- ing on the "quit" button or on Mixa-
+Upon enteringthe correct password, mosia (gray planet in lower left corner) will
+the Start Up screen will appear (a view of the bring up the quit dialog box. Lagomorphian solar system.) This is where you select the number of players, start a new game,
+or restore one in progress. To select the num- ber of players, click on the blue number under where it says "Players:" on the right side of the screen. Any time you click on the number, it will toggle the number of players. Also under the players number, are the "NEW" NEW and "RESTORE" buttons. Press-
+ing the "NEW" button begins a new There are two other features available
+on the start-up screen.
+EDIT $/POP. These are buttons to edit
+the pieces parameters and the starting population and money. These two functions may
+be useful to the ex- CUSTOM PIECES
+perienced player and can be found in Appendix A.
+game. The "RESTORE" button brings up an 'open file' dialog box. Use this to load a previosly saved RESTORE
+game. The planet on which
+65*23
+
+PLAYING THE GAME The first time the window appears, It
+displays the first mode, Purchase (as shown- Zoom, center.) By clicking on any non-shaded piece Information, Purchase window in the window, vital statistics can be displayed.
+A piece needs to be highlighted to purchase it using the purchase command, as described
+The ma-
+jority of the vital in- Player 1 later.
+To activate
+formation needed Production Sea the two other
+to play the game is modes of the elb contained in the Z.I.P. simply press
+Z.I.P. window. the spacebar. - There are several Each time 'space'
+ways to make the is pressed, the
+window appear. Ait next mode will be
+The quickest way
+would be to click 1 Land H displayed. The or- der is Purchase,
+on the Z.I.P. button Information,
+in the lower right- Workers:1000 k $: 7500 Zoom, and back
+hand corner. The to Purchase.
+second way is to use the Z.I.P. command in, The second mode, Information, con-
+the Information menu. Next to "Z.I.P." in the tains the major economical figures that are
+same window is the command key used to needed to battle efficiently. Most are self-ex-
+activate the window. planatory and are described in Appendix B.
+
+4-ak*
+
+The third mode is the Zoom box. The your game often and under different names. black rectangle on the game board determines what will appear in the window. In the window, View Menu
+objects are twice their normal size. The area that is enlarged can be moved in two ways. To jump to a spot, hold down the com-
+mand button (a6)and click at the de- Z.I.P.
+sired location. Pressing the arrow keys while holding the control button will scroll the box one
+game space (8 pixels). Pieces reside on different altitudes, depending on their type and status. Only sub- merged submarines can venture to Level 1 ($ 1). Level 2 (8 2) is sea level. All boats, facto- ries, refineries, seaports and airports are shown here. Level 3 (86 3) shows all land pieces, in- cluding grounded planes. Finally, Level 4 (8 4) displays all airborne pieces. Menus
+Special Menu Like most Macintosh applications,
+Lagomorph uses the menus to execute com-
+mands.
+
+File Menu This menu includes options which will
+undo your last move (ab Z), change players (26 P), and paint food (26 F). The paint food func-
+tion is used after purchasing large amounts of food. Choose it in the menu and follow the directions on the bottom of the screen. This is the standard open, save and quit menu. See your Macintosh User's Guide for complete instructions on the use of the File
+dialog box. You would be well advised to save
+
+****5
+
+Information Menu COMMANDS
+
+In this menu, you will find important The following section describes all of information and statistics about the current the commands contained in the action menu battle. Show Control, C, displays the land as well as the remaining unmodifiable com- controlled by each player. Show Moves M, mands. Note that when an action quick key is highlights all pieces on the board with moves changed from the default, the command left in the current day. Show Z.I.P., g6G, toggles equivalent remains what it is in the actions the Z.I.P. Window on and off. Edit Action Keys, menu. For example, even if you change the ЖK, brings up the change action keys dialog quick key for purchase from 'h'to'y; command- box. Player 1, (8.) displays information about h will still purchase an item. player 1 and Player 2, (96.) about player 2.
+Purchasing (98h) Actions Menu
+To purchase an item, select it in the All available equivalents of the key- purchase window. When an item is high- board commands are contained in the action lighted, its cost, maintenance and other facts menu. These, and other commands, are de- are given in the bottom window. If you have scribed in the next section. enough money and enough workers you can
+purchase the item. The first order of business is usually
+to purchase an oil refinery. Without one, noth-
+ing else can be bought with the exception of
+food.
+
+62-7&
+
+When an item is bought it is placed in will be covered by the piece. Also, when plac-
+your reserve. The items contained in reserve ing large pieces, the cursor will be in the upper
+can be seen by getting information on about left hand corner of the piece.
+the player. When placing land, sea, and air units,
+Make sure that you have the proper they must be placed on the production unit rel-
+production unit placed before you purchase a evant to their construction. Sea units are
+combat unit. For example, you should not be placed in water adjacent to a seaport. The only
+buying boats until you have a seaport. exception to this is with infantry. They may be
+In the one player games, it is not un- placed directly onto your fort. This is espe-
+usual to begin with objects in reserve. To bring cially useful as a last ditch effort.
+an item out of reserve, you must place it on the If, for some reason, you have limited
+board. space, and you want to place a production unit
+over the top of some food units, you may do
+Placing so. You will keep the workers that were for- option
+
+A piece that has been purchased must
+be placed on the board to be used. Pieces can only be placed on areas that you control.
+This does not apply to the seas because they
+cannot be claimed.
+To place the piece, hold down the op-
+tion key and click the mouse. If your piece
+takes up more than one square, such as a fac- tory, you must control all of the squares that merly farmers, but the unit, the money, and the
+income are lost.
+
+Movement
+
+Moving pieces can be done
+in several ways. The quick keys are
+'w' for north, 'a' for west, 'd'for east, and'x' for
+south. Diagonals are not permitted. The cor-
+responding arrow keys also work.
+
+++77
+
+Land pieces cannot enter the seas and around the grouping units. When all boats must stay in the water. Land pieces can pieces are captured in the box, release however, be carried across water by transports. the button. The units should all highlight to- Simply move the desired piece onto a trans- gether. Now they will move mutually. If units port that is adjacent to land. However, trans to be grouped fail to be highlighted, ungroup port cannot carry an infinite amount of cargo. by pressing 'u,'and try again. Its weight capacity is 6 units. It can hold up to Although useful for movement, groups 4 pieces or a combination of pieces whose to-have limitations. They can only move as fast tal weight is less than or equal as the slowest unit. Unlike lone pieces, groups to 6. cannot undo their moves once taken. Finally, Moving pieces effec- pieces have to disbanded in order to attack. tively is key to gaining territory. Without territory you will not be able to plant Destinations (2 J) food, build factories etc. Keep track of what you control by showing control (96 C) often. Another way to save time when moving pieces is to set their shift Group/Ungroup (8U) control destination. For a highlighted piece, select a destination by holding the shift key and click- To ease movement, units may be ing. At the end of your turn, the pieces with grouped together. To group, first set the destinations will be moved. If you wish to break view on the level of the units to be from the path you set, move the piece manu- grouped. Place the mouse in the top left ally. This will cancel the destination. To check * corner of the units to be grouped, hold the destination of a piece, press 'j' or choose down the control key and click-and-drag a box "Show Destination" from the Actions menu.
+8 *%6 7
+
+Be advised that pieces do not move
+towards a destination with any intelligence and
+will stop if they encounter an obstacle.
+
+Attacking
+
+An attacking piece must be high- lighted. The piece to be attacked must be within
+range. If both of these conditions are true sim-
+ply select the target with the mouse. The re-
+sult of the attack is determined randomly by
+the computer using the attacking and defend- ing strength of the two pieces.
+The attacking damages and the return fire damages are governed by the formula:
+Maximum Attacking Damage =
+Firepower - ( distance - 1) * Range Divisor
+
+Maximum Defending Damage =
+Defend - ( distance - 1) * Range Divisor
+For example, a tank has a fire power of 75 and
+a range divisor of 25. If it attacks a jeep from two spaces away, the maximum damage it can inflict is 50 points. Reciprocating, the jeep can return a maximum of
+40 points of damage.
+The actual damage inflicted is a ran- dom number generated by the computer that is uniformly distributed between zero and the maximum possible damage.
+Submerge/Emerge (aS,8 E)
+Submarines have the advantage of submerging out of harm's way. While they are
+under water they cannot attack pieces above the surface. Conversely,the only way to attack a submerged sub is to use another submerged sub. Therefore, subs must surface to attack other ships and, when they do, they are vulnerable to defen- sive fire.
+
+-*369
+
+Takeoff/Land (96 T, 8 L)
+
+A plane must takeoff (a6 T) to
+move, attack, or defend. Bombers and fight- ers limited fuel and must land ( L) on a
+friendly airport or aircraft carrier before
+crash landing.
+
+Bomb(8B)
+Bombers attack differently than other pieces. The bombs they drop effect the
+four spaces underneath them on all lev-
+els. For example, if a jeep is on a factory, the jeep and the factory are inflicted. The one
+bomb a bomber can drop per day can cause
+up to 325 points worth of damage per square.
+Only pieces with antiaircraft defenses can re-
+taliate. See individual piece description for fur-
+ther details.
+
+10/-6k Repair (H R)
+
+To revive a partially damaged factory,
+seaport or airport, a repair unit must be de-
+r ployed. Aproduction unit with eight dam- aged sections (half) cannot be repaired
+because the eighth hit will cause it to disap-
+pear. In order to perform a repair, the repair
+unit must be on at least one undamaged
+square. The other three, if damaged, will be
+repaired when the command is invoked. Date (96 I)
+
+This will give you the current date. In
+the one player game it also gives you the num-
+ber of days remaining until the reinforcements
+arrive.
+
+ABOUT PLANETS The Lagomorph Solar System consists of 23 planets and 147 moons. Out of these plan- ets, 5 can support life and are currently occu- pied by Lagomorphs. The innermost planet is the
+original planet and appropriately
+called Lagomorphia. It is the big- gest and most beautiful out of the five. Grass filled planes, deep blue oceans, endless for- ests, and a pleasant climate
+make Lagomorphia a gorgeous
+sight to see. The next planet is called
+Sylvilaga. This planet is densely cov-
+ered with a jungle like rain forest. It sup- ports life extremely well with its clean air, plenti- ful moisture and fertile earth. However, the
+oceans of this planet are completely unsailable
+due to algae overpopulation, which can destroy a ship faster than one could build it. Therefore, there are no sea pieces used on this planet. The third planet, Capensis, is well known for its beautiful desert mountains and
+nearly cyrstal clear seas. Capensis mostly con- sists of spectacular mountain ranges that reach well over 50,000 ft. above sea level. This planet's atmosphere is quite thin and lacks a useful amount of oxygen. Airplane engine use is impossible here. There are no air
+pieces used on Capensis. Leporidea, the fourth planet, is scarred from a constant bom-
+bardment of meteorites. This planet resembles a moon and
+possesses many of its character-
+istics. The air contains little oxy-
+gen and the oceans are extremely acidic. On this planet, air and sea
+pieces are completely useless. The fifth planet is Mixamosia. This planet
+provides very poor living conditions and some parts cannot support life at all. This is where crimi- nals are sent to live in exile. It is covered with
+gray sand deserts and the oceans have long ago evaporated into endless salt plains.
+
+8* 7 &11
+
+THE PIECES: Production
+
+Food:
+Growing food (carrots) is es-
+sential to survival and expan-
+sion. It is recommended that
+you purchase food early in the
+game. This will allow your
+population to grow. Con-
+versely, if you do not have enough food, the
+population will begin to drop. Rabbits are
+gained based on how many extra rabbits can
+be fed at the end of each day. if the rabbits are
+well fed, they breed rapidly. The population
+growth is typically 5% of the excess and can
+be seen in the Pieces Window.
+
+Refinery:
+You must purchase and con-
+struct an oil refinery to begin
+the manufacturing process.
+Without it, the rest of the pro-
+duction pieces cannot function.
+All production pieces generate
+
+12 P + 17 money, require 100000 workers and are sub-
+ject to attack.
+
+E
+
++
+
+ЗанааНаИ ни нн
+Factory Airport Seaport
+Once you have an oil refinery placed,
+you will be able to start the manufacturing pro-
+cess. Land pieces must be manufactured in
+factories, sea pieces next to seaports and air
+pieces in airports.
+First, you must purchase the piece you wish to use and place it on the appropriate pro-
+duction unit to be built (e.g., sub next to the
+seaport, jeep on the factory). It takes one day
+to build a piece. Therefore, the piece cannot
+be used until the day after it is placed.
+Damaged combat units are repaired
+if they return to the appropriate production unit.
+Each day they gain.2 of their maximum points.
+
+Land Weapons Artillery:
+Artillery is most powerful when
+used from long range. They
+Intantry: cause up to 40 hit points of
+.- Infantry is the fundamental unit damage from one to five
+of defense. They are slow and do not attack well,. However, BI spaces away! For defense,
+however, they perform as in- they are inexpensive and de- fantry. They are also important because they
+fend well. These pieces are shoot well at airplanes. Artillery have a 1 in 20
+ideal for defending production chance of shooting down an attacking airplane. pieces. They also have a 1 in 50 chance of shooting down an attacking aircraft. Tank:
+
+Jeep:
+Jeeps are mobilized infantry. Like infantry, they do not attack
+well. They do, however, defend
+worse than infantry, but their
+speed makes them perfect for
+exploring new territory, claim- ing land, and flanking maneuvers. Jeeps have
+a 1 in 50 chance of shooting down an attack-
+ing aircraft. Tanks are tough in any sense
+of the term. They travel fast,
+hit hard, and can take many
+hits as well. Tanks are a must
+for any spearheaded attack.
+But be careful, they are expensive. Tanks have a 1 in 50 chance of shooting down an attack- ing aircraft.
+
+- - * 1 13
+
+Repair Unit: Submarine:
+Repair units are pieces used to
+_repair damaged production HI Submarines have lethal poten-
+tial to ruin your enemy navy.
+Epieces. They move around the Having the capability to submerge and be hid-
+board just like any other piece. den, submarines run silently, deeply, and strike
+To use them, place them over a with sudden power. They can be submerged
+damaged piece and hit r'. Note with the 's' key. Once a sub is submerged, it
+that at least one of the squares beneath the cannot be attacked by anything except for an-
+repair unit must be intact to make the repair. other submerged submarine. Conversely, it These pieces have no attack moves. cannot attack anything unless it surfaces (use
+the 'e' - emerge key). Submarines have 15
+days worth of air. Therefore, you have to bring Sea Weapons them to the surface once in a while to replen-
+ish their supply of air. If you fail to do this, the
+sub will perform an emergency surface, and Fishing Boat: you will be stuck on the surface for that day. Fishing boats are used for pro-
+ducing food and increasing in- come only. Similar to the re- Transport: pair unit, they do not have any attack moves. Transports are the reason
+navies exist. You can carry
+pieces with a total weight of 6.
+Pieces can be loaded and un-
+loaded on any shoreline by
+
+14 1 6 2 6
+
+simply driving the desired land pieces onto them. Note that if a transport is sunk, all of the
+contents that it carried will go down with it.
+
+Battleship:
+Battleships are the pure power
+capital ships. Powerful
+enough to shoot onshore, and
+almost impossible to sink, battleships are the
+kings of the sea.
+
+Aircraft Carrier:
+Aircraft carriers can take your
+aircraft well beyond the range
+of your airport. To truly pos-
+sess the capability of strike
+warfare, lead your amphibious assault with air support. Air Weapons:
+
+Fighter:
+Fighters are fast and powerful.
+Using fighter aircraft wisely can
+turn the tide of a battle. Be
+careful not to run out of fuel,
+or fly into a field of enemy ar-
+tillery. To fly the air weapons
+use 't key to takeoff and then use directional
+keys just like you would for any other piece. To land, fly over a landing sight (airport, aircraft carrier) and press the T key to land.
+
+Bomber:
+Bombers have a tremendous
+.i. amount of firepower, and an ex-
+tended range which allows them to reach far into the enemy's ter-
+ritory. They are slower than fight- ers, and fairly vulnerable, so make sure to have a fighter escort for protec-
+
+****15
+
+tion. To release a bomb, fly the bomber over the four squares you want to attack and hit the
+'b' key. Sit back and watch them demolish the
+enemy.
+
+GOOD LUCK …..
+
+16 et - *
+
+APPENDICES:
+
+Appendix A
+
+Appendix B
+
+Appendix C 18
+
+20
+
+21
+
+2-- ł 17
+
+Appendix A - Any of these parameters can be edited before starting a 2 player game.
+
+Edit Population and Money: Player 1
+1000000
+7500 Rabbits
+Money
+
+Cancel) Player 2
+1000000
+7500
+
+OK
+
+Custom Pieces:
+
+Food Fishing Boat
+Oil Refinery
+Factory Seaport
+Airport en pooy
+100 5000 5 25000
+100 10000 35 25000
+200 2500 100000 200 5000 100000 350 5000 100000 350 500 10000 100000 500 Speed
+
+1
+
+18 k-6ł
+
+Custom Pieces (con't): - • Maint Speed
+Infantry 100 10000
+Artillery 400 10000
+Jeep 300 10000
+Tank 600 10000
+Repair Unit 500 = 10000
+
+Fighter 1000 | 10000 12
+
+Bomber 5000 50000
+Transport 500 10000
+Submarine 1000 10000
+Battleship 7500 10000
+Aircraft C. 10000 50000 Gas/Air Cap - Atts
+1 2
+4
+3
+2
+96
+9 136
+4
+6 15
+6
+6
+
+Cost: Money needed to purchase unit
+Maint: Workers needed to maintain unit. Income: Money generated per day.
+Food: Rabbits one unit will feed. Speed: Moves per round. Gas/Air: Moves before running out of gas or num- ber of days before running out of air.
+Сap: Weight unit can carry. 50
+40
+50
+75 75
+50
+65
+50 3
+2
+3 2 25
+10
+25
+25
+6
+160 160 3
+325 40 40
+6 10 10
+500 500
+500 500
+36 150 150 50
+75
+50
+O0
+
+40
+3 160 30
+1 150 150
+1 5 250
+2 100 250
+6 100 1500
+4 75 1000
+
+Att:
+Def:
+Wgt:
+Atts:
+Rng: Maximum attacking damage.
+Maximum retum fire damage.
+Weight.
+Attacks per day. Damage points a piece loses (on offense or defense) per unit of distance.
+Hits: Strength of a unit.
+
+-* 2*19
+
+Appendix B - The information mode of the Z.I.P. window displays all relevant economic information of the active player.
+Player 1
+Economy
+Money: 7500
+Population: 1000 k
+Workers: 1000 k
+Income: 0
+Encess Food: -1000 k
+Aug. New Rabbits/Day: -25000
+Viewing Level: 3
+
+Money: Cash on hand.
+Population: Exactly what it says.
+Workers: Rabbits available for maintenance of new pieces.
+income: Cash generated at the end of every day.
+Excess Food: Rabbits that can be fed with current food supply minus the population.
+Average New labbits / Day: Approximate number of rabbits gained at the end of the current day.
+Viewing Level: Current altitude of viewpoint.
+
+20~ 16%
+
+Appendix C - License Agreement
+
+ICS SOFTWARE LICENSE CS agrees to grant you a non-exclusive license to use the enclosed Lagomorph v1.0 program and accompanying written materials (here after the "SOFTWARE") on a single computer at a single location. ICS reserves all rights not expressly granted to the Licensee.
+COPYRIGHT AND COPY RESTRICTIONS
+This SOFTWARE is copyrighted. Unauthorized copying of the SOFTWARE, including SOFTWARE that has been changed, combined, or included in other
+software or written materials is expressly forbidden.You may make one copy of the SOFTWARE for archival purposes. You may physically transfer the
+SOFTWARE from one computer to another, provided that the SOFTWARE is used in connection with only one computer at a time. You may not transfer the SOFTWARE electronically from one computer to another over a network. You may not distribute copies of the SOFTWARE to other parties. You may not use, copy, modify or transter the SOFTWARE in whole or in part, except as expressly provided for in this license agreement.
+TERMINATION
+This License is effective until terminated. This License will terminate automatically without notice from ICS if you fail to comply with any provision of the
+License. Upon termination you shall destroy the SOFTWARE and all copies, including modified copies, if any.
+
+NO PERFORMANCE WARRANTY
+ICS MAKES NO WARRANTIES OR GUARANTEES, EITHER EXPRESS OR IMPLIED, REGARDING THE SOFTWARE, ITS USE, OR THE RESULTS OF THE USE. THE ENTIRE RISK AS TO THE RESULTS AND PERFORMANCE OF THE SOFTWARE IS ASSUMED BY YOU. Should the SOFTWARE prove
+defective,you and not ICS (or its dealers, distributors, agents or employees) shall assume the entire cost of all necessary service, repair or correction. Neither ICS nor anyone else who has been involved in the creation, production, or distribution of this SOFTWARE shall be liable for any direct, incidental, or
+consequential damages, business interruption, loss of business information, equipment damages, such as, but not limited to, loss of anticipated protits or benefits, resulting from the use of the SOFTWARE. Some states do not allow the exclusion or limitation of direct, incidental, or consequential damages, so the above limitation may not apply to you.
+LIMITED WARRANTY FOR DISKS
+ICS warrants, to the original Licensee only, the magnetic disk on which the SOFTWARE is recorded to be free from defects in materials and faulty workmanship under normal use for a period of 180 days from the date of purchase. ICS will replace the disk without charge provided that you have retumed the registration. ICS's entire liability and your exclusive remedy as to the SOFTWARE shall be, at ICS's option, retum of the purchase price or replacement of the SOFTWARE that does not meet the Limited Warranty and which is returned with a copy of the receipt to ICS. If the disk has been damaged due to accident, misuse, or misapplication, then ICS shall have no responsibility to replace the disk under the terms of this limited warranty. This limited warranty grants you specific legal rights. You may also have other rights which vary from state to state.
+
+* e 6 21

@@ -1,0 +1,59 @@
+{
+  "schema": "cinterforge.pack.v1",
+  "pack_id": "LagomorphPack",
+  "owner_assistant_id": "lagomorph",
+  "status": "authoring",
+  "display_name": "Lagomorph",
+  "description": "One Lagomorph Pack with knowledge for both games; the original Macintosh game is an Infinite Mac embedded experience and Lagomorph 2 is an IF title in authoring.",
+  "platforms": [
+    "web",
+    "macos",
+    "linux",
+    "windows"
+  ],
+  "capabilities": [
+    "conversation",
+    "rag",
+    "identifire",
+    "registry",
+    "experience_cards",
+    "game"
+  ],
+  "dependencies": [
+    "Local LLM Runtime"
+  ],
+  "cards": [
+    "CONV-LAGOMORPH",
+    "Lagomorph",
+    "PACK-Lagomorph"
+  ],
+  "plugins": [
+    "PACK-Lagomorph",
+    "CONV-LAGOMORPH",
+    "UCREG-LAGO"
+  ],
+  "template_source": {
+    "kind": "assistant_local",
+    "root": "Artwork"
+  },
+  "template_roots": [
+    "Assistant Card",
+    "Cards",
+    "Packs/Lagomorph"
+  ],
+  "template_ids": [
+    "CONV-LAGOMORPH",
+    "Lagomorph",
+    "PACK-Lagomorph",
+    "PACK-Lagomorph-2"
+  ],
+  "payload": {
+    "source": "Cloudflare/Builds",
+    "path": "DLC/Packs/LagomorphPack"
+  },
+  "experiences": [
+    "lagomorph-1",
+    "lagomorph-2"
+  ],
+  "publishable": false
+}

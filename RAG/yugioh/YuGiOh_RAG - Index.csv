@@ -1,0 +1,18 @@
+CraftMaster RAG Workbook,Human-editable source plus generated reference sheets,,,
+Generated from,CONV-CRAFTMASTER/RAG JSONL,,,
+Updated Unix,1782742375,,,
+,,,,
+Sheet,Source JSONL,Role,Rows,Notes
+curated_playbooks,curated_playbooks.jsonl,editable_source,113,Preserve hand edits; update tool appends only.
+curated_tables,curated_tables.jsonl,editable_source,9,Preserve hand edits; update tool appends only.
+strategy_chunks,strategy_chunks.jsonl,editable_source,103,Preserve hand edits; update tool appends only.
+correction_rules,correction_rules.jsonl,editable_source,8,Preserve hand edits; update tool appends only.
+capability_scenarios,capability_scenarios.jsonl,generated_reference,100,Generated/reference; regenerated from source artifacts.
+capability_checklists,capability_checklists.jsonl,generated_reference,114,Generated/reference; regenerated from source artifacts.
+capability_craft_recipes,capability_craft_recipes.jsonl,generated_reference,1584,Generated/reference; regenerated from source artifacts.
+capability_brewing_recipes,capability_brewing_recipes.jsonl,generated_reference,136,Generated/reference; regenerated from source artifacts.
+capability_glossary_entities,capability_glossary_entities.jsonl,generated_reference,158,Generated/reference; regenerated from source artifacts.
+java_official_26.2,java_official_26.2.jsonl,generated_reference,8775,Generated/reference; regenerated from source artifacts.
+runtime_records,runtime_records.jsonl,generated_reference,2222,Generated/reference; regenerated from source artifacts.
+leveldb_import,leveldb_import.jsonl,generated_reference,9800,Generated/reference; regenerated from source artifacts.
+vector_text,vector_text.jsonl,generated_reference,2222,Generated/reference; regenerated from source artifacts.

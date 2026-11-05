@@ -1,0 +1,84 @@
+{
+  "id": "CONV-LAGOMORPH",
+  "name": "Lagomorph Conversation",
+  "title": "Lagomorph Conversation",
+  "description": "Lagomorph Assistant conversation card template.",
+  "kind": "conversation",
+  "pluginType": "template-card",
+  "cardType": "conversation-card",
+  "workspaceRoles": [
+    "template",
+    "collection",
+    "forge",
+    "cinter"
+  ],
+  "aliases": [
+    "CONV-LAGOMORPH"
+  ],
+  "templatePlugin": {
+    "id": "CONV-LAGOMORPH",
+    "name": "Lagomorph Conversation",
+    "label": "Lagomorph Conversation",
+    "description": "Lagomorph Assistant conversation card template.",
+    "kind": "conversation",
+    "pluginType": "template-card",
+    "cardType": "conversation-card",
+    "workspaceRoles": [
+      "template",
+      "collection",
+      "forge",
+      "cinter"
+    ],
+    "aliases": [
+      "CONV-LAGOMORPH"
+    ],
+    "priority": 6
+  },
+  "plugin": {
+    "id": "CONV-LAGOMORPH",
+    "name": "Lagomorph Conversation",
+    "version": "1.0",
+    "pluginType": "template-card",
+    "cardType": "conversation-card",
+    "kind": "conversation",
+    "card_type": "CONV",
+    "conv_type": "CONV-LAGOMORPH",
+    "workspace": "Cinter"
+  },
+  "template": {
+    "template_id": "CONV-LAGOMORPH",
+    "template_family": "CONV",
+    "card_type": "CONV",
+    "conv_type": "CONV-LAGOMORPH",
+    "default_artwork": "ArtworkPlaceholder"
+  },
+  "display": {
+    "title": "Lagomorph Conversation",
+    "summary": "Saved Lagomorph conversation",
+    "number": "auto-uci-number",
+    "rag": "LAGOMR",
+    "data": "LAGO"
+  },
+  "rag": {
+    "enabled": true,
+    "publisher": "LAGOMR",
+    "name": "LAGOMR",
+    "data": "LAGO",
+    "game": "lagomorph",
+    "packs": [
+      "LAGOMORPH.strategy.v1"
+    ]
+  },
+  "conversation": {
+    "schema_version": "1.0",
+    "payload_kind": "conversation"
+  },
+  "save_contract": {
+    "card_category": "CONV",
+    "card_section": "CONV",
+    "card_folder": "CONV",
+    "uci_type_code": "CONV",
+    "cf_card_type": "conversation-card",
+    "kind": "conversation"
+  }
+}

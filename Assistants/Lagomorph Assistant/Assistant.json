@@ -1,0 +1,60 @@
+{
+  "schema": "cinterforge.assistant.v1",
+  "assistant_id": "lagomorph",
+  "name": "Lagomorph Assistant",
+  "version": "1.0.0",
+  "category": "partner",
+  "platforms": [
+    "web",
+    "macos",
+    "linux",
+    "windows"
+  ],
+  "packs": [
+    "LagomorphPack"
+  ],
+  "capabilities": [
+    "classic_mac_embed",
+    "conversation",
+    "experience_cards",
+    "game",
+    "identifire",
+    "interactive_fiction",
+    "rag",
+    "registry",
+    "user_knowledge"
+  ],
+  "dependencies": [
+    {
+      "id": "runtime.local_llm",
+      "name": "Local LLM Runtime"
+    }
+  ],
+  "entry_card": "Cards/Assistant.jpg",
+  "knowledge_root": "Knowledge/",
+  "user_knowledge_root": "UserKnowledge/",
+  "system_prompt": "Conversation/system.md",
+  "plugin_root": "PluginCode/",
+  "pack_root": "Packs/",
+  "data_root": "Data/",
+  "template_manifest": "Templates.json",
+  "runtime": {
+    "conv_type": "CONV-LAGOMORPH",
+    "label": "Lagomorph",
+    "title": "Lagomorph Conversation",
+    "rag": "LAGOMR",
+    "data": "LAGO",
+    "game": "lagomorph",
+    "rag_pack": "LAGOMORPH.strategy.v1",
+    "rag_required": true,
+    "required_payload_card": "Cinter-LagomorphPack.jpg",
+    "identifire_plugin": "UCREG-LAGO",
+    "automation_prompt": "Explain the core Lagomorph game concept and identify the information source you used.",
+    "automation_enabled": true,
+    "sort_order": 80,
+    "identifire_required_payload_card": "Cinter-LagomorphPack.jpg"
+  },
+  "experiences": "Games.json",
+  "status": "authoring",
+  "description": "One Lagomorph Assistant for the original classic Macintosh game (Lagomorph 1) and the planned Lagomorph 2 Interactive Fiction title."
+}

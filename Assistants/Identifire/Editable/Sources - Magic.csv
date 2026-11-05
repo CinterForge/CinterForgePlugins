@@ -1,0 +1,2 @@
+﻿Enabled,Source ID,Kind,Location,Recursive,Notes
+TRUE,magic-registry,file,Builds/Registry/WIZCST/ScryfallCompact.jsonl,FALSE,Generated WIZCST compact Registry data.

@@ -1,0 +1,84 @@
+{
+  "id": "CONV-SCRY",
+  "name": "Magic Conversation",
+  "title": "Magic Conversation",
+  "description": "Cinter CONV conversation card template.",
+  "kind": "conversation",
+  "pluginType": "template-card",
+  "cardType": "conversation-card",
+  "workspaceRoles": [
+    "template",
+    "collection",
+    "forge",
+    "cinter"
+  ],
+  "aliases": [
+    "CONV-SCRY"
+  ],
+  "templatePlugin": {
+    "id": "CONV-SCRY",
+    "name": "Magic Conversation",
+    "label": "Magic Conversation",
+    "description": "Cinter CONV conversation card template.",
+    "kind": "conversation",
+    "pluginType": "template-card",
+    "cardType": "conversation-card",
+    "workspaceRoles": [
+      "template",
+      "collection",
+      "forge",
+      "cinter"
+    ],
+    "aliases": [
+      "CONV-SCRY"
+    ],
+    "priority": 6
+  },
+  "plugin": {
+    "id": "CONV-SCRY",
+    "name": "Magic Conversation",
+    "version": "1.0",
+    "pluginType": "template-card",
+    "cardType": "conversation-card",
+    "kind": "conversation",
+    "card_type": "CONV",
+    "conv_type": "CONV-SCRY",
+    "workspace": "Cinter"
+  },
+  "template": {
+    "template_id": "CONV-SCRY",
+    "template_family": "CONV",
+    "card_type": "CONV",
+    "conv_type": "CONV-SCRY",
+    "default_artwork": "ArtworkPlaceholder"
+  },
+  "display": {
+    "title": "Magic Conversation",
+    "summary": "Saved Cinter conversation",
+    "number": "auto-uci-number",
+    "rag": "WIZCST",
+    "data": "SCRY"
+  },
+  "rag": {
+    "enabled": true,
+    "publisher": "WIZCST",
+    "name": "WIZCST",
+    "data": "SCRY",
+    "game": "magic",
+    "packs": [
+      "WIZCST.strategy.v1"
+    ]
+  },
+  "conversation": {
+    "schema_version": "1.0",
+    "payload_kind": "conversation"
+  },
+  "save_contract": {
+    "card_category": "CONV",
+    "card_section": "CONV",
+    "card_folder": "CONV",
+    "uci_type_code": "CONV",
+    "cf_card_type": "conversation-card",
+    "kind": "conversation"
+  }
+}

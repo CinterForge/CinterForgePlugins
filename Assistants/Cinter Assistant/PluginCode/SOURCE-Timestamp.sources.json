@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "family": "SOURCE-Timestamp",
+  "source_cards": [
+    {
+      "template_id": "SOURCE-Timestamp-Image",
+      "template_path": "SOURCE-Timestamp-Image.psd",
+      "mime_types": ["image/jpeg", "image/png", "image/webp", "image/heic"],
+      "extensions": [".jpg", ".jpeg", ".png", ".webp", ".heic"]
+    },
+    {
+      "template_id": "SOURCE-Timestamp-3D",
+      "template_path": "SOURCE-Timestamp-3D.psd",
+      "mime_types": ["model/gltf-binary", "model/gltf+json", "model/vnd.usdz+zip", "model/obj", "model/stl"],
+      "extensions": [".glb", ".gltf", ".usdz", ".obj", ".fbx", ".stl"]
+    },
+    {
+      "template_id": "SOURCE-Timestamp-Video",
+      "template_path": "SOURCE-Timestamp-Video.psd",
+      "mime_types": ["video/mp4", "video/quicktime"],
+      "extensions": [".mp4", ".mov"]
+    },
+    {
+      "template_id": "SOURCE-Timestamp-Audio",
+      "template_path": "SOURCE-Timestamp-Audio.psd",
+      "mime_types": ["audio/mpeg", "audio/wav", "audio/x-wav", "audio/aac", "audio/ogg"],
+      "extensions": [".mp3", ".wav", ".aac", ".m4a", ".ogg"]
+    },
+    {
+      "template_id": "SOURCE-Timestamp-PDF",
+      "template_path": "SOURCE-Timestamp-PDF.psd",
+      "mime_types": ["application/pdf"],
+      "extensions": [".pdf"]
+    },
+    {
+      "template_id": "SOURCE-Timestamp-Document",
+      "template_path": "SOURCE-Timestamp-Document.psd",
+      "mime_types": ["text/plain", "text/markdown", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"],
+      "extensions": [".txt", ".md", ".doc", ".docx", ".rtf"]
+    },
+    {
+      "template_id": "SOURCE-Timestamp-Archive",
+      "template_path": "SOURCE-Timestamp-Archive.psd",
+      "mime_types": ["application/zip", "application/x-zip-compressed", "application/x-tar", "application/gzip"],
+      "extensions": [".zip", ".tar", ".gz", ".tgz", ".7z", ".rar"]
+    }
+  ]
+}

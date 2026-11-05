@@ -1,0 +1,7 @@
+﻿CinterForge RAG Authoring — Pokemon,,,,,,,,,,,,,,,,,,,
+"Initial PTCG corpus. Add rules, card mechanics, archetypes, deckbuilding guidance, rotations, and curated answers. Prefer stable record IDs and source URLs.",,,,,,,,,,,,,,,,,,,
+,,,,,,,,,,,,,,,,,,,
+enabled,id,title,domain,category,format,function,intent_class,subject,subject_type,aliases,tags,negative_matches,retrieval_priority,text,answer_markdown,source,source_url,confidence,notes
+TRUE,pokemon:example:001,Replace with a real record,curated_help,starter,answer,,,,,alias one | alias two,starter | replace-me,,50,Replace this row with source-grounded content.,"## Example
+Replace with the final grounded answer.",manual,,draft,Use one row per retrievable chunk.
+FALSE,,,,,,,,,,,,,,,,,,,

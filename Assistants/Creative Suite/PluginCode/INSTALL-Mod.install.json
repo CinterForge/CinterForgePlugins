@@ -1,0 +1,112 @@
+{
+  "version": 1,
+  "description": "Data bridge from product Pack rows to external download groups and required support cards. Pack rows own pack membership; DLC workbook owns downloads; this manifest makes installer relationships explicit.",
+  "installers": [
+    {
+      "pack_artifact": "Cinter-Smollm2Pack",
+      "template_id": "INSTALL-Mod-LLM-S2",
+      "template_path": "CinterForge/CinterForgePlugins/Templates/INSTALL-Mod/INSTALL-Mod-LLM-S2.psd",
+      "required_cards": [
+        "CONV-CINTER"
+      ],
+      "external_downloads": [
+        "SmolLM2"
+      ],
+      "required": true,
+      "uninstallable": false
+    },
+    {
+      "pack_artifact": "Cinter-Smollm3Pack",
+      "template_id": "INSTALL-Mod-LLM-S3",
+      "template_path": "CinterForge/CinterForgePlugins/Templates/INSTALL-Mod/INSTALL-Mod-LLM-S3.psd",
+      "required_cards": [
+        "CONV-CINTER"
+      ],
+      "external_downloads": [
+        "SmolLM3"
+      ],
+      "required": true,
+      "uninstallable": false
+    },
+    {
+      "pack_artifact": "Cinter-Smollm3LitePack",
+      "template_id": "INSTALL-Mod-LLM-S3L",
+      "template_path": "CinterForge/CinterForgePlugins/Templates/INSTALL-Mod/INSTALL-Mod-LLM-S3L.psd",
+      "required_cards": [
+        "CONV-CINTER"
+      ],
+      "external_downloads": [
+        "SmolLM3-Lite"
+      ],
+      "required": true,
+      "uninstallable": false
+    },
+    {
+      "pack_artifact": "Forge-ImagingPack",
+      "template_id": "INSTALL-Mod-Imaging",
+      "template_path": "CinterForge/CinterForgePlugins/Templates/INSTALL-Mod/INSTALL-Mod-Imaging.psd",
+      "required_cards": [
+        "SOURCE-Timestamp-Image",
+        "SOURCE-Timestamp-3D",
+        "SOURCE-Timestamp-Video",
+        "SOURCE-Timestamp-PDF",
+        "SOURCE-Timestamp-Document",
+        "SOURCE-Timestamp-Audio",
+        "SOURCE-Timestamp-Archive"
+      ],
+      "external_downloads": [
+        "Imaging"
+      ],
+      "required": true,
+      "uninstallable": false
+    },
+    {
+      "pack_artifact": "Forge-SD15Pack",
+      "template_id": "INSTALL-Mod-SD15",
+      "template_path": "CinterForge/CinterForgePlugins/Templates/INSTALL-Mod/INSTALL-Mod-SD15.psd",
+      "required_cards": [],
+      "external_downloads": [
+        "SD 1.5",
+        "SD 1.5 ONNX",
+        "SD 1.5 Ryzen"
+      ],
+      "required": true,
+      "uninstallable": true
+    },
+    {
+      "pack_artifact": "Forge-SDXLPack",
+      "template_id": "INSTALL-Mod-SDXL",
+      "template_path": "CinterForge/CinterForgePlugins/Templates/INSTALL-Mod/INSTALL-Mod-SDXL.psd",
+      "required_cards": [],
+      "external_downloads": [
+        "SDXL Base",
+        "SDXL 1.0 ONNX"
+      ],
+      "required": true,
+      "uninstallable": true
+    },
+    {
+      "pack_artifact": "Forge-SDTurboPack",
+      "template_id": "INSTALL-Mod-SDXLTurbo",
+      "template_path": "CinterForge/CinterForgePlugins/Templates/INSTALL-Mod/INSTALL-Mod-SDXLTurbo.psd",
+      "required_cards": [],
+      "external_downloads": [
+        "SDXL Turbo",
+        "SDXL ONNX Turbo"
+      ],
+      "required": true,
+      "uninstallable": true
+    },
+    {
+      "pack_artifact": "Forge-SDLighteningPack",
+      "template_id": "INSTALL-Mod-SDXLLightening",
+      "template_path": "CinterForge/CinterForgePlugins/Templates/INSTALL-Mod/INSTALL-Mod-SDXLLightening.psd",
+      "required_cards": [],
+      "external_downloads": [
+        "SDXL Lightning"
+      ],
+      "required": true,
+      "uninstallable": true
+    }
+  ]
+}

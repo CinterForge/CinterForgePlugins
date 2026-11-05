@@ -1,0 +1,38 @@
+{
+  "schema": "cinterforge.assistant-build.v1",
+  "assistant_id": "lagomorph",
+  "assistant": "Assistant.json",
+  "packs": [
+    "LagomorphPack"
+  ],
+  "templates": "Templates.json",
+  "inputs": {
+    "conversation": "Conversation/system.md",
+    "knowledge": "Knowledge/",
+    "user_knowledge": "UserKnowledge/",
+    "plugins": "PluginCode/",
+    "data": "Data/",
+    "template_source": "Artwork/",
+    "experiences": "Games.json"
+  },
+  "build": {
+    "mode": "deterministic",
+    "steps": [
+      "validate",
+      "templates",
+      "registry",
+      "rag",
+      "plugins",
+      "cards",
+      "packs",
+      "stage"
+    ],
+    "fail_on_missing_required": true,
+    "copy_source_plugins": true
+  },
+  "outputs": {
+    "rag": "Builds/Templates/RAG/lagomorph",
+    "pack": "Builds/SteamPipe/Packs/",
+    "web_catalog": "websites/dev/Code/Workspaces/Collection/lagomorph_games.json"
+  }
+}

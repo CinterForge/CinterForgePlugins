@@ -1,0 +1,84 @@
+{
+  "id": "CONV-CRFT",
+  "name": "Minecraft Conversation",
+  "title": "Minecraft Conversation",
+  "description": "Minecraft / CraftMaster local conversation assistant template.",
+  "kind": "conversation",
+  "pluginType": "template-card",
+  "cardType": "conversation-card",
+  "workspaceRoles": [
+    "template",
+    "collection",
+    "forge",
+    "cinter"
+  ],
+  "aliases": [
+    "CONV-CRFT"
+  ],
+  "templatePlugin": {
+    "id": "CONV-CRFT",
+    "name": "Minecraft Conversation",
+    "label": "Minecraft Conversation",
+    "description": "Minecraft / CraftMaster local conversation assistant template.",
+    "kind": "conversation",
+    "pluginType": "template-card",
+    "cardType": "conversation-card",
+    "workspaceRoles": [
+      "template",
+      "collection",
+      "forge",
+      "cinter"
+    ],
+    "aliases": [
+      "CONV-CRFT"
+    ],
+    "priority": 6
+  },
+  "plugin": {
+    "id": "CONV-CRFT",
+    "name": "Minecraft / CraftMaster Conversation",
+    "version": "1.0",
+    "pluginType": "template-card",
+    "cardType": "conversation-card",
+    "kind": "conversation",
+    "card_type": "CONV",
+    "conv_type": "CONV-CRFT",
+    "workspace": "Cinter"
+  },
+  "template": {
+    "template_id": "CONV-CRFT",
+    "template_family": "CONV",
+    "card_type": "CONV",
+    "conv_type": "CONV-CRFT",
+    "default_artwork": "ArtworkPlaceholder"
+  },
+  "display": {
+    "title": "Minecraft Conversation",
+    "summary": "Minecraft / CraftMaster local assistant",
+    "number": "auto-uci-number",
+    "rag": "MOJANG",
+    "data": "CRFT"
+  },
+  "rag": {
+    "enabled": true,
+    "publisher": "MOJANG",
+    "name": "MOJANG",
+    "data": "CRFT",
+    "game": "minecraft",
+    "packs": [
+      "MOJANG.strategy.v1"
+    ]
+  },
+  "conversation": {
+    "schema_version": "1.0",
+    "payload_kind": "conversation"
+  },
+  "save_contract": {
+    "card_category": "CONV",
+    "card_section": "CONV",
+    "card_folder": "CONV",
+    "uci_type_code": "CONV",
+    "cf_card_type": "conversation-card",
+    "kind": "conversation"
+  }
+}

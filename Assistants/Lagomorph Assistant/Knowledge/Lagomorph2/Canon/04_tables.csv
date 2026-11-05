@@ -1,0 +1,11 @@
+item,cost,income,food,attack,defense
+Food,100,5.0,25000.0,,
+Fishing Boat,100,35.0,25000.0,,
+Oil Refinery,2500,,,,
+Factory,5000,,,,
+Seaport,5000,,,,
+Airport,10000,,,,
+Infantry,100,,,50.0,75.0
+Artillery,400,,,40.0,50.0
+Jeep,300,,,50.0,65.0
+Tank,600,,,75.0,50.0

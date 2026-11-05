@@ -1,0 +1,84 @@
+{
+  "id": "CONV-YGDB",
+  "name": "Yu-Gi-Oh! Conversation",
+  "title": "Yu-Gi-Oh! Conversation",
+  "description": "Cinter CONV conversation card template.",
+  "kind": "conversation",
+  "pluginType": "template-card",
+  "cardType": "conversation-card",
+  "workspaceRoles": [
+    "template",
+    "collection",
+    "forge",
+    "cinter"
+  ],
+  "aliases": [
+    "CONV-YGDB"
+  ],
+  "templatePlugin": {
+    "id": "CONV-YGDB",
+    "name": "Yu-Gi-Oh! Conversation",
+    "label": "Yu-Gi-Oh! Conversation",
+    "description": "Cinter CONV conversation card template.",
+    "kind": "conversation",
+    "pluginType": "template-card",
+    "cardType": "conversation-card",
+    "workspaceRoles": [
+      "template",
+      "collection",
+      "forge",
+      "cinter"
+    ],
+    "aliases": [
+      "CONV-YGDB"
+    ],
+    "priority": 6
+  },
+  "plugin": {
+    "id": "CONV-YGDB",
+    "name": "Yu-Gi-Oh! Conversation",
+    "version": "1.0",
+    "pluginType": "template-card",
+    "cardType": "conversation-card",
+    "kind": "conversation",
+    "card_type": "CONV",
+    "conv_type": "CONV-YGDB",
+    "workspace": "Cinter"
+  },
+  "template": {
+    "template_id": "CONV-YGDB",
+    "template_family": "CONV",
+    "card_type": "CONV",
+    "conv_type": "CONV-YGDB",
+    "default_artwork": "ArtworkPlaceholder"
+  },
+  "display": {
+    "title": "Yu-Gi-Oh! Conversation",
+    "summary": "Saved Cinter conversation",
+    "number": "auto-uci-number",
+    "rag": "KONAMI",
+    "data": "YGDB"
+  },
+  "rag": {
+    "enabled": true,
+    "publisher": "KONAMI",
+    "name": "KONAMI",
+    "data": "YGDB",
+    "game": "yugioh",
+    "packs": [
+      "KONAMI.strategy.v1"
+    ]
+  },
+  "conversation": {
+    "schema_version": "1.0",
+    "payload_kind": "conversation"
+  },
+  "save_contract": {
+    "card_category": "CONV",
+    "card_section": "CONV",
+    "card_folder": "CONV",
+    "uci_type_code": "CONV",
+    "cf_card_type": "conversation-card",
+    "kind": "conversation"
+  }
+}
