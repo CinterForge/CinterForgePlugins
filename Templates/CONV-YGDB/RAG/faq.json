@@ -1,0 +1,75 @@
+{
+  "schema": "cinterforge.faq.browser.v1",
+  "faq_version": "1.0.0-draft",
+  "conv_type": "CONV-YGDB",
+  "rag_id": "KONAMI",
+  "pack_id": "KONAMI.strategy.v1",
+  "title": "Yu-Gi-Oh!",
+  "visibility": "public-review",
+  "review_status": "starter-not-reviewed-against-rag",
+  "entries": [
+    {
+      "id": "scope",
+      "questions": [
+        "what does the yugioh assistant cover",
+        "what can i ask about yugioh"
+      ],
+      "answer": "This conversation covers Yu-Gi-Oh! cards, deck concepts, and general duel mechanics. Detailed answers depend on the installed RAG corpus or pre-authored FAQ content.",
+      "link": "/"
+    },
+    {
+      "id": "card-kinds",
+      "questions": [
+        "what card types exist in yugioh",
+        "what are monsters spells and traps"
+      ],
+      "answer": "The primary categories are Monster, Spell, and Trap cards. Their effects and activation rules vary by card and type.",
+      "link": "/"
+    },
+    {
+      "id": "extra-deck",
+      "questions": [
+        "what is the extra deck",
+        "what are fusion synchro xyz and link monsters"
+      ],
+      "answer": "The Extra Deck can hold several kinds of monsters, including Fusion, Synchro, Xyz, and Link monsters, with distinct summoning requirements.",
+      "link": "/"
+    },
+    {
+      "id": "chain",
+      "questions": [
+        "what is a chain in yugioh",
+        "how do chains resolve"
+      ],
+      "answer": "When eligible card effects are activated in a chain, they ordinarily resolve backward from the last Chain Link to the first.",
+      "link": "/"
+    },
+    {
+      "id": "formats",
+      "questions": [
+        "is this yugioh card forbidden",
+        "is my deck legal"
+      ],
+      "answer": "Forbidden/Limited lists and permitted cards vary by format, territory, and effective date. This offline starter FAQ cannot confirm current tournament legality.",
+      "link": "/"
+    },
+    {
+      "id": "deck-help",
+      "questions": [
+        "how do i ask about a yugioh deck",
+        "can you help build a yugioh deck"
+      ],
+      "answer": "Provide the format, archetype, desired strategy, and relevant card names. The browser FAQ cannot generate live database-backed deck recommendations.",
+      "link": "/"
+    },
+    {
+      "id": "pricing",
+      "questions": [
+        "can you check yugioh card prices",
+        "are yugioh prices live"
+      ],
+      "answer": "No live pricing feed is available in the standalone browser FAQ. Values from other packaged data must be treated as snapshots.",
+      "link": "/"
+    }
+  ]
+}

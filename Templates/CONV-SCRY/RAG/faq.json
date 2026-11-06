@@ -1,0 +1,75 @@
+{
+  "schema": "cinterforge.faq.browser.v1",
+  "faq_version": "1.0.0-draft",
+  "conv_type": "CONV-SCRY",
+  "rag_id": "WIZCST",
+  "pack_id": "WIZCST.strategy.v1",
+  "title": "Magic: The Gathering",
+  "visibility": "public-review",
+  "review_status": "starter-not-reviewed-against-rag",
+  "entries": [
+    {
+      "id": "scope",
+      "questions": [
+        "what does the magic assistant cover",
+        "what can i ask about magic"
+      ],
+      "answer": "This conversation covers general Magic: The Gathering rules, cards, decks, and strategy. Detailed card or format answers require the matching source information to be available in the installed knowledge pack.",
+      "link": "/"
+    },
+    {
+      "id": "card-types",
+      "questions": [
+        "what card types are in magic",
+        "what are lands and creatures"
+      ],
+      "answer": "Magic includes lands, creatures, artifacts, enchantments, instants, sorceries, planeswalkers, and battles. Lands commonly provide mana; creatures can attack and block.",
+      "link": "/"
+    },
+    {
+      "id": "mana",
+      "questions": [
+        "what is mana",
+        "how do i pay for spells"
+      ],
+      "answer": "Mana is a resource used to pay costs of spells and abilities. Lands and some other cards can produce mana; a card’s cost determines what is required.",
+      "link": "/"
+    },
+    {
+      "id": "stack",
+      "questions": [
+        "what is the stack in magic",
+        "how does the stack resolve"
+      ],
+      "answer": "Spells and many abilities go on the stack. When players finish responding, the most recently added object normally resolves first.",
+      "link": "/"
+    },
+    {
+      "id": "format",
+      "questions": [
+        "what is a magic format",
+        "is this card legal in my format"
+      ],
+      "answer": "Deck-construction rules and card legality depend on the chosen format. This offline starter FAQ does not contain a current banned/restricted list or up-to-date format legality.",
+      "link": "/"
+    },
+    {
+      "id": "deck-help",
+      "questions": [
+        "how should i ask for deck help",
+        "can you analyze a burn deck"
+      ],
+      "answer": "Include your format, deck list or key cards, intended game plan, and budget if relevant. The offline FAQ provides only pre-authored answers; a native pack may provide deeper card retrieval.",
+      "link": "/"
+    },
+    {
+      "id": "prices",
+      "questions": [
+        "are magic card prices current",
+        "can you give live magic prices"
+      ],
+      "answer": "The browser FAQ does not fetch live market data or prices. Treat any prices in separately packaged datasets as dated snapshots.",
+      "link": "/"
+    }
+  ]
+}

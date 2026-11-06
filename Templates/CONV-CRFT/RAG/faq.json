@@ -1,0 +1,75 @@
+{
+  "schema": "cinterforge.faq.browser.v1",
+  "faq_version": "1.0.0-draft",
+  "conv_type": "CONV-CRFT",
+  "rag_id": "MOJANG",
+  "pack_id": "MOJANG.strategy.v1",
+  "title": "Minecraft",
+  "visibility": "public-review",
+  "review_status": "starter-not-reviewed-against-rag",
+  "entries": [
+    {
+      "id": "scope",
+      "questions": [
+        "what does the minecraft assistant cover",
+        "what minecraft questions can i ask"
+      ],
+      "answer": "This conversation covers general Minecraft information such as blocks, crafting, commands, and Java/Bedrock differences. Exact version-dependent facts require the corresponding packaged reference material.",
+      "link": "/"
+    },
+    {
+      "id": "editions",
+      "questions": [
+        "what is the difference between java and bedrock",
+        "which minecraft edition do i use"
+      ],
+      "answer": "Minecraft: Java Edition and Minecraft: Bedrock Edition use different platforms and can differ in commands, features, and implementation details. State your edition when asking for instructions.",
+      "link": "/"
+    },
+    {
+      "id": "crafting",
+      "questions": [
+        "how do crafting recipes work",
+        "can you tell me crafting recipes"
+      ],
+      "answer": "Crafting combines ingredients in an inventory crafting area or crafting table. Specific recipes depend on the item and game version; this starter FAQ does not contain a complete recipe database.",
+      "link": "/"
+    },
+    {
+      "id": "commands",
+      "questions": [
+        "how do minecraft commands work",
+        "why is my minecraft command invalid"
+      ],
+      "answer": "Commands are entered with a leading slash. Supported syntax and permissions vary by Java/Bedrock edition and version. Include the command and version when asking for help.",
+      "link": "/"
+    },
+    {
+      "id": "versions",
+      "questions": [
+        "why do minecraft instructions differ by version",
+        "does minecraft version matter"
+      ],
+      "answer": "Yes. Commands, mechanics, and available blocks can change between releases, and Java and Bedrock may differ.",
+      "link": "/"
+    },
+    {
+      "id": "craftmaster",
+      "questions": [
+        "can i use craftmaster in the web demo",
+        "can the browser create minecraft models"
+      ],
+      "answer": "CraftMaster and native asset-generation features are not available in the standalone WebApp demo. Use a supported native CinterForge application for those workflows.",
+      "link": "/"
+    },
+    {
+      "id": "offline",
+      "questions": [
+        "can minecraft faq run offline",
+        "does minecraft faq need ai"
+      ],
+      "answer": "The packaged starter FAQ answers only its authored questions locally, without AI inference or live Minecraft data services.",
+      "link": "/"
+    }
+  ]
+}

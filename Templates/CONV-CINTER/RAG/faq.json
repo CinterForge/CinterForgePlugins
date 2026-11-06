@@ -1,0 +1,127 @@
+{
+  "schema": "cinterforge.faq.browser.v1",
+  "faq_version": "1.0.0-draft",
+  "conv_type": "CONV-CINTER",
+  "rag_id": "CFHELP",
+  "pack_id": "CFHELP.strategy.v1",
+  "title": "CinterForge",
+  "visibility": "public-review",
+  "review_status": "starter-not-reviewed-against-rag",
+  "entries": [
+    {
+      "id": "overview",
+      "questions": [
+        "what is cinterforge",
+        "what can cinterforge do"
+      ],
+      "answer": "CinterForge brings together creative applications, interactive fiction and card-based experiences. The browser demo includes Collection, Cinter and Forge.",
+      "link": "/products/cinterforge-desktop/"
+    },
+    {
+      "id": "collection",
+      "questions": [
+        "what is collection",
+        "how do i browse packs",
+        "where are plugins"
+      ],
+      "answer": "Collection lets you discover Packs, Plugins, playable stories and templates. Browser-compatible entries open here; native-only features lead to application details.",
+      "link": "/products/cinterforge-desktop/"
+    },
+    {
+      "id": "cinter",
+      "questions": [
+        "what is cinter mode",
+        "how does cinter work without ai",
+        "do i need a model"
+      ],
+      "answer": "Cinter in the browser answers supported questions from a packaged FAQ. It does not run an AI model or invent answers. Approved interactive-fiction games can also run here.",
+      "link": "/products/cinterforge-desktop/"
+    },
+    {
+      "id": "games",
+      "questions": [
+        "how do i play interactive fiction",
+        "where are games",
+        "can i save games"
+      ],
+      "answer": "Choose an approved story to play in Cinter. Each game session can be saved as a CONV conversation card in local browser storage.",
+      "link": "/products/cinterforge-desktop/"
+    },
+    {
+      "id": "game-save",
+      "questions": [
+        "where are game saves",
+        "how are game sessions saved",
+        "can i resume a game"
+      ],
+      "answer": "Browser game saves live inside CONV cards in local storage, including interpreter state as well as the conversation. They are not synchronized between browsers.",
+      "link": "/products/cinterforge-desktop/"
+    },
+    {
+      "id": "forge",
+      "questions": [
+        "what is forge",
+        "can i create experience cards",
+        "does forge use image generation"
+      ],
+      "answer": "Browser Forge creates Experience cards from available templates. CraftMaster, model-driven image generation and native builds are not available in this demo.",
+      "link": "/products/cinterforge-desktop/"
+    },
+    {
+      "id": "code",
+      "questions": [
+        "what can code web demo do",
+        "can i compile inform online",
+        "can i edit inform source"
+      ],
+      "answer": "Code Web Demo displays and syntax-highlights approved Inform source, allows temporary edits, and runs packaged precompiled Z-machine stories. Saving edited source and compilation require a native-capable environment.",
+      "link": "/products/cinterforge-code/"
+    },
+    {
+      "id": "voxel",
+      "questions": [
+        "what is voxel web demo",
+        "can i use blockbench online"
+      ],
+      "answer": "Voxel opens the browser-compatible editing and preview experience. Native plugins and backend converters require an installed application.",
+      "link": "/products/cinterforge-voxel/"
+    },
+    {
+      "id": "os",
+      "questions": [
+        "what is cfos",
+        "can i boot linux in the browser",
+        "what is the os desktop demo"
+      ],
+      "answer": "The CFOS browser Desktop previews the launcher and available web demos. It does not boot a native operating system or execute desktop programs.",
+      "link": "/technology/cinterforgeos/"
+    },
+    {
+      "id": "downloads",
+      "questions": [
+        "where can i download cinterforge",
+        "how do i install cinterforge"
+      ],
+      "answer": "For applications requiring native execution, use their product pages and available download links. The WebApp demo does not install software on this computer.",
+      "link": "/products/cinterforge-desktop/"
+    },
+    {
+      "id": "offline",
+      "questions": [
+        "does the web demo work offline",
+        "does cinter need internet"
+      ],
+      "answer": "Once packaged assets have loaded, local FAQ responses, approved stories and saved CONV cards do not require an AI model. Initial asset delivery and external links may require internet access.",
+      "link": "/products/cinterforge-desktop/"
+    },
+    {
+      "id": "lagomorph",
+      "questions": [
+        "where is lagomorph",
+        "can i play lagomorph 1 in browser"
+      ],
+      "answer": "Lagomorph 1 Web is planned as a separately packaged classic-Mac emulator experience. It is not yet part of this browser release; distribution and emulator boot validation are separate gates.",
+      "link": "/technology/cinterforgeos/"
+    }
+  ]
+}

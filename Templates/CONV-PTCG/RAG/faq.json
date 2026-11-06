@@ -1,0 +1,75 @@
+{
+  "schema": "cinterforge.faq.browser.v1",
+  "faq_version": "1.0.0-draft",
+  "conv_type": "CONV-PTCG",
+  "rag_id": "POKEMN",
+  "pack_id": "POKEMN.strategy.v1",
+  "title": "Pokémon Trading Card Game",
+  "visibility": "public-review",
+  "review_status": "starter-not-reviewed-against-rag",
+  "entries": [
+    {
+      "id": "scope",
+      "questions": [
+        "what does the pokemon assistant cover",
+        "what can i ask about pokemon cards"
+      ],
+      "answer": "This conversation covers basic Pokémon Trading Card Game mechanics, card categories, and deck-building concepts. More detailed answers depend on the installed knowledge pack.",
+      "link": "/"
+    },
+    {
+      "id": "card-types",
+      "questions": [
+        "what are pokemon trainer and energy cards",
+        "what card types are in pokemon tcg"
+      ],
+      "answer": "Pokémon cards are used to battle, Trainer cards provide effects, and Energy cards help pay attack costs.",
+      "link": "/"
+    },
+    {
+      "id": "deck-size",
+      "questions": [
+        "how many cards are in a pokemon deck",
+        "what is the pokemon tcg deck size"
+      ],
+      "answer": "A standard constructed Pokémon TCG deck has 60 cards. Additional deck-construction restrictions depend on the format and current rules.",
+      "link": "/"
+    },
+    {
+      "id": "evolution",
+      "questions": [
+        "how do pokemon evolve in the card game",
+        "what is a stage 1 pokemon"
+      ],
+      "answer": "Some Pokémon cards evolve from other Pokémon. Basic Pokémon can be played without an earlier evolution stage; Stage 1 and Stage 2 cards normally evolve from their specified earlier stage.",
+      "link": "/"
+    },
+    {
+      "id": "energy",
+      "questions": [
+        "what does energy do in pokemon tcg",
+        "how do i use energy cards"
+      ],
+      "answer": "Attacks can require particular kinds and amounts of Energy. Check the specific Pokémon card for its attack costs and text.",
+      "link": "/"
+    },
+    {
+      "id": "legality",
+      "questions": [
+        "is this pokemon card standard legal",
+        "which pokemon sets rotated"
+      ],
+      "answer": "Format legality and rotation change over time. This offline starter FAQ cannot verify current Standard legality or tournament restrictions.",
+      "link": "/"
+    },
+    {
+      "id": "pricing",
+      "questions": [
+        "can you look up pokemon card prices",
+        "is pokemon card pricing live"
+      ],
+      "answer": "This browser FAQ has no live card-pricing connection. Check the date of any prices shown in separately packaged data.",
+      "link": "/"
+    }
+  ]
+}

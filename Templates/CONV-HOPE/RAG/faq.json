@@ -1,0 +1,57 @@
+{
+  "schema": "cinterforge.faq.browser.v1",
+  "faq_version": "1.0.0-draft",
+  "conv_type": "CONV-HOPE",
+  "rag_id": "HOPE",
+  "pack_id": "rag.hope",
+  "title": "Hope Development",
+  "visibility": "internal",
+  "review_status": "starter-not-reviewed-against-rag",
+  "entries": [
+    {
+      "id": "scope",
+      "questions": [
+        "what is the hope knowledge pack",
+        "what does hope assistant cover"
+      ],
+      "answer": "This conversation is associated with the Hope development knowledge pack. Its detailed knowledge comes from the curated project documents included with that pack.",
+      "link": "/"
+    },
+    {
+      "id": "answer-source",
+      "questions": [
+        "where does hope get its answers",
+        "what are the sources for hope"
+      ],
+      "answer": "The native version can use the associated Hope RAG documents. In browser mode, only the FAQ entries packaged inside this conversation card are available.",
+      "link": "/"
+    },
+    {
+      "id": "browser-limits",
+      "questions": [
+        "can hope run code in the browser",
+        "can hope browse private files"
+      ],
+      "answer": "A browser-only FAQ cannot run local commands, inspect private repositories, or access files outside the content intentionally packaged with the card.",
+      "link": "/"
+    },
+    {
+      "id": "offline",
+      "questions": [
+        "can hope work without an ai model",
+        "does hope require ai in web mode"
+      ],
+      "answer": "The packaged FAQ answers its supported questions without an AI model. Questions outside this FAQ need the supported native experience or additional authored entries.",
+      "link": "/"
+    },
+    {
+      "id": "privacy",
+      "questions": [
+        "is hope data public",
+        "can i publish the hope rag"
+      ],
+      "answer": "Do not publish the Hope development RAG or its source documents without an explicit content and license review. The starter FAQ is marked internal.",
+      "link": "/"
+    }
+  ]
+}
