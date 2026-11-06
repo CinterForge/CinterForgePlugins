@@ -37,7 +37,7 @@ def main(argv=None):
     # Assistant projects with authored Assistant.json and an editable source catalog
     # use the existing generic RAG builder. Do not introduce a second per-game
     # pipeline or rely on a mounted Google Drive account on the build machine.
-    build_tools = Path(__file__).resolve().parents[2] / "CinterForgeServer" / "cinter" / "build_cinterforge"
+    build_tools = Path(__file__).resolve().parents[2] / "CinterForgeServer" / "cf" / "build_cinterforge"
     if str(build_tools) not in sys.path:
         sys.path.insert(0, str(build_tools))
     from common.unicode_paths import assistant_project_entries

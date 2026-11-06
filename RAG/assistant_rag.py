@@ -48,7 +48,7 @@ def assistant_project_by_id(repo_root: Path, assistant_id: str) -> Path:
     build_root = (
         Path(__file__).resolve().parents[2]
         / "CinterForgeServer"
-        / "cinter"
+        / "cf"
         / "build_cinterforge"
     )
     if not build_root.is_dir():

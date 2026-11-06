@@ -23,7 +23,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-BUILD_ROOT = REPO_ROOT / "CinterForgeServer" / "cinter" / "build_cinterforge"
+BUILD_ROOT = REPO_ROOT / "CinterForgeServer" / "cf" / "build_cinterforge"
 if not (BUILD_ROOT / "common" / "unicode_paths.py").is_file():
     raise RuntimeError(f"CinterForge shared Python module is missing: {BUILD_ROOT / 'common' / 'unicode_paths.py'}")
 if str(BUILD_ROOT) not in sys.path:
@@ -34,12 +34,7 @@ from common.unicode_paths import assistant_project_entries, resolve_existing_pat
 SERVER_ROOT = REPO_ROOT / "CinterForgeServer"
 if str(SERVER_ROOT) not in sys.path:
     sys.path.insert(0, str(SERVER_ROOT))
-from cinter.io.CinterFileIO import cinterforgeBuildsRootPath
-
-
-def builds_root(repo_root: Path) -> Path:
-    """Use the canonical sibling Builds directory owned by CinterFileIO."""
-    return Path(cinterforgeBuildsRootPath(repo_root))
+from build_paths import builds_root, workspace_root
 
 
 
@@ -666,7 +661,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output-root", type=Path, default=builds_root(repo_root) / "Intermediates" / "RAG")
     parser.add_argument("--minecraft-version", default="26.2")
     parser.add_argument("--force-refresh", action="store_true", help="Force every configured RAG source to be reacquired and rebuilt.")
-    parser.add_argument("--topics", nargs="+", help="Build only the selected catalog RAG topics; other topic state is preserved.")
+    parser.add_argument("--topics", nargs="+", help="Build only the selected catalog RAG topics; other topic state is preserved; assistant refresh is omitted for selective builds.")
     parser.add_argument("--skip-registry-topics", action="store_true", help="Preserve existing Magic/Yu-Gi-Oh!/Pokémon corpora when the private Registry producer dataset is unavailable.")
     args = parser.parse_args(argv)
     repo_root = args.repo_root.resolve()
@@ -750,20 +745,21 @@ def main(argv: list[str] | None = None) -> int:
     # CinterForgePlugins/Assistants/<Assistant>/Knowledge. Build every one on the
     # same RAG pass. Generated output is written only to Builds/RAG and can be
     # recreated deterministically during Setup/Update Assets.
-    assistant_builder = root / "build_assistant_rags.py"
-    assistant_completed = subprocess.run(
-        [sys.executable, str(assistant_builder), "--repo-root", str(repo_root)],
-        cwd=root,
-        text=True,
-        capture_output=True,
-    )
-    assistant_report = {}
-    if assistant_completed.stdout.strip():
-        print(assistant_completed.stdout, end="" if assistant_completed.stdout.endswith("\n") else "\n")
-    assistant_report["ok"] = assistant_completed.returncode == 0
-    assistant_report["returncode"] = assistant_completed.returncode
-    if assistant_completed.stderr.strip():
-        assistant_report["stderr"] = assistant_completed.stderr[-4000:]
+    assistant_report = {"ok": True, "skipped": True, "reason": "selective topic setup"}
+    if not args.topics:
+        assistant_builder = root / "build_assistant_rags.py"
+        assistant_completed = subprocess.run(
+            [sys.executable, str(assistant_builder), "--repo-root", str(repo_root)],
+            cwd=root,
+            text=True,
+            capture_output=True,
+        )
+        assistant_report = {"ok": assistant_completed.returncode == 0,
+                            "returncode": assistant_completed.returncode}
+        if assistant_completed.stdout.strip():
+            print(assistant_completed.stdout, end="" if assistant_completed.stdout.endswith("\n") else "\n")
+        if assistant_completed.stderr.strip():
+            assistant_report["stderr"] = assistant_completed.stderr[-4000:]
 
     summary = {
         "schema": "cinterforge.rag.build_all.v4",

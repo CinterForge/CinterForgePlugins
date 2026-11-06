@@ -1,22 +1,26 @@
-"""Canonical sibling Builds location for independently launched RAG scripts.
+"""Shared sibling Builds paths for independently invoked Plugins RAG producers.
 
-RAG entry points run as standalone scripts, so their output-root calculation
-must not depend on the Python import path or an already-loaded ``cinter`` module.
-This mirrors the strict CinterFileIO.cinterforgeBuildsRootPath contract.
+``repo_root`` is the workspace containing sibling source checkouts, or one of
+its named source repositories. Never infer Builds from process cwd or generate
+content inside a source repository.
 """
 from __future__ import annotations
 
 from pathlib import Path
 
 
+def workspace_root(repo_root: Path) -> Path:
+    candidate = Path(repo_root).expanduser().resolve()
+    if candidate.name in {'CinterForgePlugins', 'CinterForgeServer', 'CinterForgeWebApp'}:
+        candidate = candidate.parent
+    if not (candidate / 'CinterForgePlugins').is_dir():
+        raise ValueError(f'Expected sibling Plugins checkout under workspace: {candidate}')
+    return candidate
+
+
 def builds_root(repo_root: Path) -> Path:
-    """Return the single Builds directory beside the CinterForge repository."""
-    repository = Path(repo_root).resolve()
-    if repository.name != "CinterForge":
-        raise ValueError(f"Expected CinterForge source root: {repository}")
-    return repository.parent / "Builds"
+    return workspace_root(repo_root) / 'Builds'
 
 
 def registry_output_root(repo_root: Path) -> Path:
-    """Registry's canonical generated data, distinct from UCReg source inputs."""
-    return builds_root(repo_root) / "Registry" / "Output"
+    return builds_root(repo_root) / 'Registry' / 'Output'

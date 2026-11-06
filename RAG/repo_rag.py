@@ -139,6 +139,7 @@ def cinter_document_roots(repo_root: Path) -> list[Path]:
     """
     repo_root = Path(repo_root).resolve()
     candidates = (
+        repo_root / "Hope" / "HopeDocs",
         repo_root.parent / "HopeDocs",
         repo_root.parent / "CinterForgeDocs",
         repo_root / "CinterForgeDocs",

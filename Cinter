@@ -1,0 +1,3 @@
+#!/bin/sh
+# Repository-owned Plugins lifecycle; never routes through retired Server maintenance.
+exec "${PYTHON:-python3}" "$(dirname "$0")/lifecycle.py" "$@"

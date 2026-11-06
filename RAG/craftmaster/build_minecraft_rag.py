@@ -2724,7 +2724,7 @@ def verify_template_card_payload(card_path: Path, rag_dir: Path, *, version: str
     # minimal Python environment.  Build/setup already have the CinterForge venv.
     if str(repo_root / "CinterForgeServer") not in sys.path:
         sys.path.insert(0, str(repo_root / "CinterForgeServer"))
-    from cinter.io.CinterUCI import get_embedded_asset_from_card  # type: ignore
+    from cf.io.CinterUCI import get_embedded_asset_from_card  # type: ignore
 
     source_summary = verify_rag_source_folder(rag_dir, version=version)
     manifest_asset = get_embedded_asset_from_card(str(card_path), "RAG/manifest.json")
