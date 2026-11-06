@@ -40,7 +40,7 @@ from build_paths import builds_root, workspace_root
 
 def _generated_product_cache_module():
     """Load the sibling orchestration cache module without relying on package search paths."""
-    module_path = BUILD_ROOT / "orchestration" / "generated_product_cache.py"
+    module_path = REPO_ROOT / "CinterForgePlugins" / "pipeline" / "setup" / "provenance" / "generated_product_cache.py"
     spec = importlib.util.spec_from_file_location("cinterforge_generated_product_cache", module_path)
     if spec is None or spec.loader is None:
         raise RuntimeError(f"cannot load generated product cache module: {module_path}")

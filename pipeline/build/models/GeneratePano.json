@@ -1,0 +1,166 @@
+{
+    "crossCols": 4,
+    "crossRows": 3,
+    "faceLeft": [
+        0,
+        1
+    ],
+    "faceFront": [
+        1,
+        1
+    ],
+    "faceRight": [
+        2,
+        1
+    ],
+    "faceBack": [
+        3,
+        1
+    ],
+    "faceUp": [
+        1,
+        0
+    ],
+    "faceDown": [
+        1,
+        2
+    ],
+    "defaultFaceSize": 512,
+    "faceCells": {
+        "left": [
+            0,
+            1
+        ],
+        "front": [
+            1,
+            1
+        ],
+        "right": [
+            2,
+            1
+        ],
+        "back": [
+            3,
+            1
+        ],
+        "top": [
+            1,
+            0
+        ],
+        "bottom": [
+            1,
+            2
+        ]
+    },
+    "nonFrontFaceSteps": 16,
+    "nonFrontFaceStrength": 0.72,
+    "lowFrequencyGrid": 16,
+    "lowFrequencyBlurRadius": 8,
+    "finalPaintStrength": 0.58,
+    "finalMinSteps": 18,
+    "panoSpaceFinalStrength": 0.6,
+    "panoFinalDepthControlNetModelId": "diffusers/controlnet-depth-sdxl-1.0-mid",
+    "panoFinalDepthControlNetName": "SDXL Depth ControlNet Mid",
+    "panoFinalDepthControlNetLocalPath": "SDXL Base/SDXL Base/depth-m/diffusion_pytorch_model.safetensors",
+    "panoFinalDepthControlNetFormat": "single_file_safetensors",
+    "panoFinalDepthControlNetStrength": 0.8,
+    "panoFaceSdStrength": 0.62,
+    "panoReprojectRefineStrength": 0.46,
+    "panoReprojectRefineSteps": 16,
+    "panoCreativeFaceFovDegrees": 90.0,
+    "panoCreativeFaceVerticalFovDegrees": 108.0,
+    "panoSpaceProxyCount": 25,
+    "panoProxyNearEvery": 3,
+    "panoProxyMidEvery": 2,
+    "panoProxyNearSizeRange": [
+        0.3,
+        0.4
+    ],
+    "panoProxyNearYRange": [
+        0.75,
+        0.9
+    ],
+    "panoProxyNearOpacityRange": [
+        0.72,
+        0.92
+    ],
+    "panoProxyMidSizeRange": [
+        0.09,
+        0.15
+    ],
+    "panoProxyMidYRange": [
+        0.58,
+        0.74
+    ],
+    "panoProxyMidOpacityRange": [
+        0.58,
+        0.82
+    ],
+    "panoProxyFarSizeRange": [
+        0.032,
+        0.062
+    ],
+    "panoProxyFarYRange": [
+        0.34,
+        0.56
+    ],
+    "panoProxyFarOpacityRange": [
+        0.46,
+        0.7
+    ],
+    "panoProxyMaxHeightFrac": 0.24,
+    "panoProxyBaseOverlapRange": [
+        0.18,
+        0.46
+    ],
+    "panoProxySeamExclusionFrac": 0.045,
+    "octagonYawStepDegrees": 45,
+    "octagonViewFovDegrees": 110.0,
+    "octagonVerticalFovDegrees": 112.0,
+    "octagonViewSteps": 16,
+    "octagonViewStrength": 0.74,
+    "topBottomCompletionSteps": 14,
+    "topBottomCompletionStrength": 0.76,
+    "panoCapFraction": 0.28,
+    "terrainHeightfieldSize": 256,
+    "terrainFaceSize": 384,
+    "terrainCameraHeightMeters": 3,
+    "terrainMetersPerPixel": 0.5,
+    "terrainMaxRayMeters": 110.0,
+    "terrainForegroundHeightFraction": 0.42,
+    "terrainHorizonY": 0.48,
+    "terrainHorizonFeather": 0.055,
+    "terrainFloorStartY": 0.48,
+    "terrainWorldMeters": 128.0,
+    "panoTypePrompts": {
+        "generic": {
+            "terrain": "fantasy terrain, varied horizons, paths, cliffs, ruins, towers, bridges and landmarks, atmospheric sky details",
+            "finalSuffix": "seamless 360 panorama inspired by the source artwork, use the source artwork color palette and lighting, transform the card motifs into a surrounding world, small distant structures, ruins, towers, bridges and landmarks across the full horizon, dramatic clouds, moons, stars, painterly fantasy landscape, no text",
+            "negativeSuffix": "projection seams, square panels, cubemap faces, collage, hard rectangles, exact copied source card, pasted object, text, watermark"
+        },
+        "plains": {
+            "tag": "[pano_plains]",
+            "terrain": "open rolling plains, wide fields, stone roads, distant temples, banners, gentle hills, radiant horizon, scattered landmarks"
+        },
+        "forest": {
+            "tag": "[pano_forest]",
+            "terrain": "ancient forest terrain, giant roots, mossy paths, canopy layers, woodland ruins, glowing plants, fireflies, tree-covered ridges"
+        },
+        "water": {
+            "tag": "[pano_water]",
+            "terrain": "coastal terrain, islands, waterfalls, lagoons, reflective pools, sea cliffs, mist, bridges, shoreline ruins"
+        },
+        "fire": {
+            "tag": "[pano_fire]",
+            "terrain": "volcanic terrain, basalt cliffs, molten fissures, ash fields, smoke plumes, obsidian spires, ember-lit ruins"
+        },
+        "swamp": {
+            "tag": "[pano_swamp]",
+            "terrain": "marsh terrain, black-water pools, twisted trees, fog, mushrooms, sinking ruins, vines, ghost lights"
+        },
+        "mountains": {
+            "tag": "[pano_mountains]",
+            "terrain": "jagged peaks, cliffs, ridges, ravines, caves, bridges, distant citadels, monumental terrain"
+        }
+    }
+}

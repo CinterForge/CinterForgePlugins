@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
-"""CinterForgePlugins-owned Setup -> Build -> Stage -> Test for browser-safe Packs.
+"""Plugins owns full source acquisition, RAG, model-card, asset and Pack production.
 
-Authored CONV FAQs are a small, real first slice of the Plugins product.  The
-larger acquisition/Registry/RAG and SVG/render producers will move from Server
-maintenance once source ownership, inputs and tests have been reconciled.
-Review drafts remain in Builds/Packs/Plugins/Review; only explicitly approved
-public Packs can enter Builds/Packs/Plugins/Staged/Browser.
+Browser scope remains review-gated and does not execute native/acquisition
+producers; full scope executes the relocated owner pipeline with no Server
+maintenance fallback. Producer path/import repair follows this cutover.
 """
 from __future__ import annotations
 
@@ -76,6 +74,39 @@ def _authored(repo: Path) -> list[dict]:
     return found
 
 
+
+def _build_python(builds: Path, rag_topics: tuple[str, ...]) -> Path:
+    """Provision a Plugins-owned build interpreter, never the Server's cinterenv.
+
+    Setup owns this environment under sibling Builds. The lightweight Cinter
+    corpus needs only Python's stdlib; workbook-based topics provision openpyxl
+    on demand through their *build* interpreter, not by mutating global Python.
+    """
+    import os
+    from pathlib import Path
+
+    root = builds / 'Dependencies/Python/Plugins'
+    python = root / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
+    if not python.is_file():
+        # sys._base_executable points outside any caller-activated cinterenv.
+        # Using a unique Builds directory keeps setup/tooling reproducible.
+        base = getattr(sys, '_base_executable', None) or sys.executable
+        root.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run([base, '-m', 'venv', str(root)], check=True)
+    if not python.is_file():
+        raise RuntimeError(f'Plugins Python build environment was not provisioned: {python}')
+
+    # The first full-topic dependency is the editable Minecraft workbook.
+    # Other topic producers currently use Python stdlib; extend this table as
+    # actual migrated producers declare additional requirements.
+    if not rag_topics or any(t in {'minecraft', 'craftmaster'} for t in rag_topics):
+        probe = subprocess.run([str(python), '-c', 'import openpyxl'], capture_output=True)
+        if probe.returncode:
+            subprocess.run([str(python), '-m', 'pip', 'install', '--disable-pip-version-check',
+                            '--no-input', 'openpyxl==3.1.5'], check=True)
+    return python
+
+
 def setup(repo: Path, builds: Path, *, scope: str = "browser",
           rag_topics: tuple[str, ...] = ()) -> dict:
     """Prepare Plugins inputs; RAG acquisition runs only in the full Setup scope.
@@ -95,24 +126,13 @@ def setup(repo: Path, builds: Path, *, scope: str = "browser",
     if scope not in {'browser', 'all'}:
         raise ValueError(f'Unknown Plugins Setup scope: {scope}')
     if scope == 'all':
-        workspace = repo.parent
-        rag_builder = repo / 'RAG/build_all_rags.py'
-        if not rag_builder.is_file():
-            raise RuntimeError(f'Plugins RAG source missing: {rag_builder}')
-        command = [sys.executable, str(rag_builder), '--repo-root', str(workspace),
-                   '--output-root', str(builds / 'Intermediates/RAG')]
-        if rag_topics:
-            command.extend(['--topics', *rag_topics])
-        # The RAG producer owns its per-topic dirty fingerprints and cache. Any
-        # failure (including absent protected Registry corpora) fails Setup.
-        subprocess.run(command, cwd=repo, check=True)
-        rag_report = builds / 'Intermediates/RAG/build_all_report.json'
-        if not rag_report.is_file():
-            raise RuntimeError(f'Plugins RAG Setup produced no report: {rag_report}')
-        payload = json.loads(rag_report.read_text(encoding='utf-8'))
-        if not payload.get('ok'):
-            raise RuntimeError('Plugins RAG source setup is incomplete')
-        report['rags'] = {'ok': True, 'topics': [r.get('topic_id') for r in payload.get('topics', [])]}
+        from pipeline.production import execute as execute_producers
+        owner_report = execute_producers('setup', builds, tuple(rag_topics))
+        report['owner_cutover'] = {'ok': owner_report['ok'], 'stages': len(owner_report['completed'])}
+        # Full-setup acquisition/RAG production is now driven by the owning
+        # pipeline.production graph; do not also execute the legacy RAG block.
+        index.write_text(json.dumps(report, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+        return report
     report['scope'] = scope
     index.write_text(json.dumps(report, indent=2, sort_keys=True) + '\n', encoding='utf-8')
     return report
@@ -143,30 +163,131 @@ def _replace_dir(destination: Path, candidate: Path, builds: Path) -> None:
             print(f'[Plugins] retired artifact pending cleanup: {retired}', flush=True)
 
 
-def build(repo: Path, builds: Path) -> dict:
+
+def _reviewable_generated_rags(builds: Path, conv_ids: set[str]) -> dict[str, dict]:
+    """Validate Setup-produced RAGs for *internal review*, never public release.
+
+    FAQ approval is not approval to publish arbitrary generated RAG records.
+    In particular, repository-scan RAGs can contain internal HopeDocs text.
+    Only the three fixed runtime filenames are copied into Review; the public
+    Browser Stage remains the explicitly approved FAQ-only subset.
+    """
+    output: dict[str, dict] = {}
+    for manifest_file in sorted((builds / 'Templates/RAG').glob('*/manifest.json')):
+        manifest = json.loads(manifest_file.read_text(encoding='utf-8'))
+        conv = manifest.get('template_id') or manifest.get('owner_template')
+        if conv not in conv_ids:
+            continue
+        if conv in output:
+            raise RuntimeError(f'Multiple generated RAGs claim {conv}')
+        if manifest_file.is_symlink() or manifest_file.parent.is_symlink():
+            raise RuntimeError(f'Untrusted generated RAG symlink: {manifest_file}')
+        if manifest.get('schema') != 'cinterforge.rag.manifest.v1' or manifest.get('stand_in') is True:
+            raise RuntimeError(f'Invalid/stand-in generated RAG for {conv}: {manifest_file}')
+        if manifest.get('records_file') != 'records.jsonl' or manifest.get('sources_file') != 'sources.json':
+            raise RuntimeError(f'Unsafe generated RAG filenames for {conv}')
+        files = {}
+        for name in ('records.jsonl', 'manifest.json', 'sources.json'):
+            source = manifest_file.parent / name
+            if not source.is_file() or source.is_symlink():
+                raise RuntimeError(f'Incomplete generated RAG for {conv}: {source}')
+            files[name] = {'source': source, 'sha256': sha256(source)}
+        if files['records.jsonl']['sha256'] != manifest.get('records_sha256'):
+            raise RuntimeError(f'Generated RAG hash mismatch for {conv}')
+        with files['records.jsonl']['source'].open('rb') as stream:
+            count = sum(bool(line.strip()) for line in stream)
+        if not isinstance(manifest.get('record_count'), int) or count < 1 or count != manifest['record_count']:
+            raise RuntimeError(f'Generated RAG record count mismatch for {conv}')
+        source_meta = json.loads(files['sources.json']['source'].read_text(encoding='utf-8'))
+        if source_meta.get('topic_id') != manifest.get('topic_id'):
+            raise RuntimeError(f'Generated RAG sources mismatch for {conv}')
+        output[conv] = {'topic_id': manifest.get('topic_id'), 'record_count': count, 'files': files}
+    return output
+
+
+def _verify_review_rags(repo: Path, builds: Path) -> int:
+    """Check review previews independently of public Browser Stage acceptance."""
+    review = _path(builds, 'Review')
+    catalog = review / 'review-rags.json'
+    if not catalog.is_file():
+        raise RuntimeError('Build Plugins before testing RAG review previews')
+    payload = json.loads(catalog.read_text(encoding='utf-8'))
+    if payload.get('schema') != SCHEMA or not isinstance(payload.get('rags'), list):
+        raise RuntimeError('Invalid Plugins RAG review catalog')
+    authored = {e['id']: e for e in _authored(repo)}
+    observed = set()
+    for entry in payload['rags']:
+        conv = entry.get('id')
+        if conv not in authored or conv in observed or not CONV_ID.fullmatch(conv):
+            raise RuntimeError(f'Invalid Plugins RAG review Pack identity: {conv}')
+        observed.add(conv)
+        for name in ('records.jsonl', 'manifest.json', 'sources.json'):
+            dest = review / conv / 'RAG' / name
+            if dest.is_symlink() or not dest.is_file() or sha256(dest) != entry.get('sha256', {}).get(name):
+                raise RuntimeError(f'Plugins RAG review hash mismatch: {dest}')
+        manifest = json.loads((review / conv / 'RAG/manifest.json').read_text(encoding='utf-8'))
+        if manifest.get('template_id') != conv or manifest.get('record_count') != entry.get('record_count'):
+            raise RuntimeError(f'Plugins RAG review manifest mismatch: {conv}')
+    return len(observed)
+
+def build(repo: Path, builds: Path, *, scope: str = 'all') -> dict:
+    if scope == 'all':
+        from pipeline.production import execute as execute_producers
+        execute_producers('build', builds)
     entries = _authored(repo)
+    rag_candidates = _reviewable_generated_rags(builds, {e['id'] for e in entries})
     review_root = _path(builds, 'Review')
     built_root = _path(builds, 'Built')
     review = _prepare_dir(builds, review_root)
     built = _prepare_dir(builds, built_root)
+    rag_catalog = []
     for entry in entries:
-        target = (built if entry['approved'] else review) / entry['id']
-        (target / 'RAG').mkdir(parents=True)
-        shutil.copyfile(entry['source'], target / 'RAG/faq.json')
-        (target / 'pack.json').write_text(json.dumps({
-            'schema': SCHEMA, 'id': entry['id'], 'pack_id': entry['pack_id'],
-            'title': entry['title'], 'visibility': entry['visibility'],
-            'review_status': entry['review_status'],
-            'faq_sha256': sha256(target / 'RAG/faq.json'),
-        }, sort_keys=True, indent=2) + '\n', encoding='utf-8')
+        # Always retain a review copy when there is generated native RAG data.
+        # An approved FAQ alone never authorizes publishing the RAG corpus.
+        targets = ([built] if entry['approved'] else [review])
+        if entry['approved'] and entry['id'] in rag_candidates:
+            targets.append(review)
+        for root in targets:
+            target = root / entry['id']
+            (target / 'RAG').mkdir(parents=True)
+            shutil.copyfile(entry['source'], target / 'RAG/faq.json')
+            (target / 'pack.json').write_text(json.dumps({
+                'schema': SCHEMA, 'id': entry['id'], 'pack_id': entry['pack_id'],
+                'title': entry['title'], 'visibility': entry['visibility'],
+                'review_status': entry['review_status'],
+                'faq_sha256': sha256(target / 'RAG/faq.json'),
+            }, sort_keys=True, indent=2) + '\n', encoding='utf-8')
+        candidate = rag_candidates.get(entry['id'])
+        if candidate:
+            review_rag = review / entry['id'] / 'RAG'
+            sha = {}
+            for name, data in candidate['files'].items():
+                shutil.copy2(data['source'], review_rag / name)
+                sha[name] = data['sha256']
+            rag_catalog.append({'id': entry['id'], 'topic_id': candidate['topic_id'],
+                                'record_count': candidate['record_count'], 'sha256': sha,
+                                'release_status': 'review-only'})
+    (review / 'review-rags.json').write_text(json.dumps({
+        'schema': SCHEMA, 'rags': rag_catalog,
+        'warning': 'Review-only native RAG data; never embed in public Browser Stage',
+    }, indent=2, sort_keys=True) + '\n', encoding='utf-8')
     _replace_dir(review_root, review, builds)
     _replace_dir(built_root, built, builds)
+    # Show *which* persisted Setup outputs were included. A selective Setup
+    # (e.g. --rag-topics cinter) does not clear other valid generated RAGs;
+    # reporting only the aggregate count obscured this distinction.
     return {'schema': SCHEMA, 'review_packs': len(entries) - sum(e['approved'] for e in entries),
-            'approved_packs': sum(e['approved'] for e in entries)}
+            'approved_packs': sum(e['approved'] for e in entries),
+            'rag_review_candidates': len(rag_catalog), 'rag_records_for_review': sum(x['record_count'] for x in rag_catalog),
+            'rag_review_sources': [{'id': x['id'], 'topic_id': x['topic_id'], 'record_count': x['record_count']}
+                                   for x in rag_catalog]}
 
 
-def stage(repo: Path, builds: Path) -> dict:
+def stage(repo: Path, builds: Path, *, scope: str = 'all') -> dict:
     """Stage only explicitly approved sources; never infer approval from a ZIP."""
+    if scope == 'all':
+        from pipeline.production import execute as execute_producers
+        execute_producers('stage', builds)
     entries = _authored(repo)
     staged_root = _path(builds, 'Staged/Browser')
     staged = _prepare_dir(builds, staged_root)
@@ -191,7 +312,10 @@ def stage(repo: Path, builds: Path) -> dict:
     return {'schema': SCHEMA, 'staged_packs': len(records)}
 
 
-def test(repo: Path, builds: Path) -> dict:
+def test(repo: Path, builds: Path, *, scope: str = 'all') -> dict:
+    if scope == 'all':
+        from pipeline.production import execute as execute_producers
+        execute_producers('test', builds)
     staged = _path(builds, 'Staged/Browser')
     catalog_file = staged / 'catalog.json'
     if not catalog_file.is_file():
@@ -216,26 +340,38 @@ def test(repo: Path, builds: Path) -> dict:
         raise RuntimeError('Staged Plugins set differs from approved source inputs')
     if {path.name for path in staged.iterdir() if path.is_dir()} != observed:
         raise RuntimeError('Unlisted Pack data in staged Browser tree')
-    return {'schema': SCHEMA, 'verified_packs': len(observed)}
+    review_rags = _verify_review_rags(repo, builds)
+    return {'schema': SCHEMA, 'verified_packs': len(observed), 'verified_review_rags': review_rags}
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('phase', choices=('setup', 'build', 'stage', 'test'))
-    parser.add_argument('product', choices=('plugins',))
+    parser.add_argument('product', choices=('plugins', 'models'))
     parser.add_argument('--repo-root', type=Path, default=Path(__file__).resolve().parent)
     parser.add_argument('--builds', type=Path)
     parser.add_argument('--scope', choices=('browser', 'all'), default='all',
-                        help='Setup: full Plugins RAG inputs, or browser-only FAQ validation')
+                        help='Full owning producer graph, or browser-only FAQ validation and review')
     parser.add_argument('--rag-topics', nargs='+', default=[],
                         help='Setup: select RAG topic(s) for incremental owner-controlled preparation')
+    parser.add_argument('--dry-run', action='store_true',
+                        help='Plan model lifecycle without network access or source mutation')
     args = parser.parse_args(argv)
     repo = args.repo_root.resolve()
     builds = (args.builds or repo.parent / 'Builds').resolve()
     if args.rag_topics and (args.phase != 'setup' or args.scope != 'all'):
         parser.error('--rag-topics requires setup --scope all')
+    if args.product == 'models':
+        if args.rag_topics:
+            parser.error('--rag-topics is for plugins, not models')
+        from pipeline.setup.models.lifecycle import execute as execute_models
+        result = execute_models(args.phase, builds, dry_run=args.dry_run)
+        print(f'[Plugins models {args.phase}] {json.dumps(result, sort_keys=True)}', flush=True)
+        return 0
+    if args.dry_run:
+        parser.error('--dry-run is for models; use owner lifecycle plan for plugins')
     result = (setup(repo, builds, scope=args.scope, rag_topics=tuple(args.rag_topics))
-              if args.phase == 'setup' else globals()[args.phase](repo, builds))
+              if args.phase == 'setup' else globals()[args.phase](repo, builds, scope=args.scope))
     print(f'[Plugins {args.phase}] {json.dumps(result, sort_keys=True)}', flush=True)
     return 0
 
