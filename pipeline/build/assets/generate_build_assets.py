@@ -5006,7 +5006,7 @@ def stage_assistant_game_catalogs(repo_root: Path) -> Path:
     data = json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
     from cf.io.CinterIO import cinterforgeBuildsRootPath
     destinations = (
-        cinterforgeBuildsRootPath(repo_root) / "InteractiveFiction" / "Assets" / "AssistantGames" / "catalog.json",
+        cinterforgeBuildsRootPath(repo_root) / "Assets" / "AssistantGames" / "catalog.json",
         repo_root / "CinterForgeWebApp" / "static" / "Code" / "Workspaces" / "Collection" / "assistant_games.json",
     )
     for destination in destinations:

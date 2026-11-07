@@ -117,7 +117,7 @@ class SharedAssetSetupTests(unittest.TestCase):
             shutil.copy2(server_root/'cf/ifserver/assets/asset_management.py',ifplayer_dir/'asset_management.py')
             shutil.copy2(HERE/'publishing/cloudflare_r2_sync.py',build_dir/'publishing/cloudflare_r2_sync.py')
 
-            local=repo/'Builds/InteractiveFiction/Assets'
+            local=repo/'Builds/Assets'
             (local/'Objects/Thing').mkdir(parents=True)
             (local/'Objects/Thing/manifest.json').write_text('{"local":"authoritative"}\n')
             (local/'Objects/Thing/thing.glb').write_bytes(b'local-object')

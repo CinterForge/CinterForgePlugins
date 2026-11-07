@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Publish/download the shared ``Builds/InteractiveFiction/Assets`` library.
+"""Publish/download the shared ``Builds/Assets`` library.
 
 The local Assets tree is a working set/cache, not a complete mirror of Cloudflare.
 ``publish`` therefore uploads new/changed local assets additively and never deletes
@@ -47,7 +47,7 @@ def main(argv: list[str]) -> int:
     os.environ["CINTERFORGE_ASSETS_CLOUDFLARE_PREFIX"] = str(args.prefix).strip("/")
     from cf.io.CinterFileIO import cinterforgeBuildsRootPath
 
-    assets_root = cinterforgeBuildsRootPath(repo_root) / "InteractiveFiction" / "Assets"
+    assets_root = cinterforgeBuildsRootPath(repo_root) / "Assets"
     os.environ["CINTERFORGE_ASSETS_ROOT"] = str(assets_root)
 
     from cf.ifserver.assets.asset_management import download_official, pull_official, publish_official

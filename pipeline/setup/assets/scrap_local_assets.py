@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Populate canonical Cloudflare R2 from the local expanded asset tree.
 
-Scans ``Builds/InteractiveFiction/Assets`` recursively.  Each local file maps to
+Scans ``Builds/Assets`` recursively.  Each local file maps to
 exactly the same relative path below the configured Cloudflare asset prefix.
 Existing objects are left untouched. Missing objects are uploaded. The scrape is
 intentionally existence-only: it is a population pass, not an overwrite/sync pass.
@@ -323,7 +323,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--dry-run", action="store_true", help="List missing objects without uploading")
     ap.add_argument("--allow-upload", action="store_true", help="Required for a real upload")
     ap.add_argument("--expand-distribution-zips", action="store_true", help="Also expand and publish the four legacy monolithic distribution ZIPs as individual objects")
-    ap.add_argument("--assets-only", action="store_true", help="Verify/upload Builds/InteractiveFiction/Assets only; skip search indexes")
+    ap.add_argument("--assets-only", action="store_true", help="Verify/upload Builds/Assets only; skip search indexes")
     args = ap.parse_args(argv)
 
     if not args.dry_run and not args.allow_upload:
@@ -332,7 +332,7 @@ def main(argv: list[str]) -> int:
         raise RuntimeError("Refusing upload because CINTERFORGE_SETUP_DISABLE_UPLOADS=1")
 
     repo_root = args.repo_root.expanduser().resolve()
-    local_root = cinterforgeBuildsRootPath(repo_root) / "InteractiveFiction" / "Assets"
+    local_root = cinterforgeBuildsRootPath(repo_root) / "Assets"
     cfg = r2._load_config(args.config.expanduser(), args.provider)
     scrape(cfg=cfg, local_root=local_root, prefix=args.prefix, dry_run=args.dry_run)
     if not args.assets_only:

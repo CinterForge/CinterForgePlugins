@@ -2,7 +2,7 @@
 """Inventory the legacy Cloudflare asset library for the one-time UCI migration.
 
 Phase 1 is intentionally non-destructive.  It inventories the canonical local
-Builds/InteractiveFiction/Assets tree first, enumerates the authenticated Cloudflare
+Builds/Assets tree first, enumerates the authenticated Cloudflare
 Assets prefix, downloads only files missing locally directly into that same tree, and
 writes an editable XLSX catalog.  No source asset is converted, renamed, moved,
 deleted, or published.  The migration never creates a second copy of the asset tree.
@@ -255,7 +255,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--catalog", action="store_true", help="Inventory the normal local Assets tree, download only Cloudflare files missing there, and write the migration XLSX.")
     parser.add_argument("--source-root", type=Path, help="Inventory this existing tree without Cloudflare synchronization (test/offline use).")
     builds_root = cinterforgeBuildsRootPath()
-    parser.add_argument("--assets-root", type=Path, default=builds_root / "InteractiveFiction" / "Assets", help="Canonical local asset root in external Builds.")
+    parser.add_argument("--assets-root", type=Path, default=builds_root / "Assets", help="Canonical local asset root in external Builds.")
     parser.add_argument("--spreadsheet", type=Path, default=builds_root / "InteractiveFiction" / "AssetMigration.xlsx", help="Output XLSX path in external Builds.")
     parser.add_argument("--migration-timestamp", default=datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S"), help="UTC YYYYMMDDHHMMSS used when minting initial asset UCIs.")
     return parser.parse_args()
