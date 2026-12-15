@@ -22,11 +22,11 @@ class RegistryPaths:
 
 
 def _find_repo_root() -> Path:
-    script = Path(__file__).resolve()
-    for ancestor in script.parents:
-        if ancestor.name == "CinterForge" and (ancestor / "CinterForgeServer").is_dir():
-            return ancestor
-    raise RuntimeError(f"Unable to locate CinterForge repository from {script}")
+    plugins_root = Path(__file__).resolve().parents[3]
+    repo = plugins_root.parent
+    if not (repo / "CinterForgeServer/cf/io/CinterIO.py").is_file():
+        raise RuntimeError(f"Missing sibling Server I/O in {repo}")
+    return repo
 
 
 def build_paths(source_root: str | Path | None = None, repo_root: str | Path | None = None, test_limit: int = 0) -> RegistryPaths:
@@ -34,7 +34,7 @@ def build_paths(source_root: str | Path | None = None, repo_root: str | Path | N
     # Registry is invoked independently of the desktop. Resolve both the
     # former CIIData warehouse and generated deliverables in the same Builds
     # workspace; never silently recreate ~/CIIData after its migration.
-    server_root = Path(__file__).resolve().parents[3]
+    server_root = _find_repo_root() / "CinterForgeServer"
     if str(server_root) not in sys.path:
         sys.path.insert(0, str(server_root))
     from cf.io.CinterIO import (

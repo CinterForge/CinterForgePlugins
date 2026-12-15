@@ -6,9 +6,9 @@
 
 import os   
 import threading , asyncio, subprocess
-from cf.build_cinterforge.registry.pokemon import Pokemon
-from cf.build_cinterforge.registry.magic import Magic
-from cf.build_cinterforge.registry.yugioh import YuGiOh
+from pipeline.setup.registry.pokemon import Pokemon
+from pipeline.setup.registry.magic import Magic
+from pipeline.setup.registry.yugioh import YuGiOh
 from cf.io.CinterUCI import generate_mosaic
 from cf.io.CinterUCI import generate_mosaic_pff
 from cf.io.CinterUCI import generate_uci_files

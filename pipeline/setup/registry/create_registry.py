@@ -18,33 +18,21 @@ from pathlib import Path
 
 
 def _bootstrap_repo_import_paths():
-    """Resolve the moved Registry package from its actual CinterForge location.
-
-    Registry used to live under CinterServer/cinter/registry.  It now lives under
-    CinterForgeServer/cf/build_cinterforge/registry and must not depend on
-    the caller's working directory or PYTHONPATH.
-    """
-    script_path = Path(__file__).resolve()
-    server_root = None
-    repo_root = None
-    for ancestor in script_path.parents:
-        if ancestor.name == "CinterForgeServer" and (ancestor / "cinter").is_dir():
-            server_root = ancestor
-            repo_root = ancestor.parent
-            break
-    if server_root is None or repo_root is None:
-        raise RuntimeError(
-            f"Unable to locate CinterForgeServer from Registry script path: {script_path}"
-        )
-    server_text = str(server_root)
-    if server_text not in sys.path:
-        sys.path.insert(0, server_text)
+    """Locate the Plugins owner and sibling Server shared I/O checkout."""
+    plugins_root = Path(__file__).resolve().parents[3]
+    repo_root = plugins_root.parent
+    server_root = repo_root / "CinterForgeServer"
+    if not (server_root / "cf/io/CinterIO.py").is_file():
+        raise RuntimeError(f"Missing sibling Server I/O: {server_root}")
+    for root in (plugins_root, server_root):
+        if str(root) not in sys.path:
+            sys.path.insert(0, str(root))
     return repo_root, server_root
 
 
 CINTERFORGE_REPO_ROOT, CINTERFORGE_SERVER_ROOT = _bootstrap_repo_import_paths()
 
-from cf.build_cinterforge.registry.paths import configure as configure_registry_paths
+from pipeline.setup.registry.paths import configure as configure_registry_paths
 from cf.io.CinterIO import cinterforgeBuildsRootPath, cinterforgeRegistryOutputPath
 
 # Registry ownership contract: former CIIData source warehouse now lives under
@@ -204,15 +192,15 @@ def construct_registry_object(cls, args):
 
 def load_registry_object_for_publisher(publisher, args):
     if publisher == "WIZCST":
-        from cf.build_cinterforge.registry.magic import Magic
+        from pipeline.setup.registry.magic import Magic
         return construct_registry_object(Magic, args), ".jpg"
 
     if publisher == "KONAMI":
-        from cf.build_cinterforge.registry.yugioh import YuGiOh
+        from pipeline.setup.registry.yugioh import YuGiOh
         return construct_registry_object(YuGiOh, args), ".jpg"
 
     if publisher == "POKEMN":
-        from cf.build_cinterforge.registry.pokemon import Pokemon
+        from pipeline.setup.registry.pokemon import Pokemon
         return construct_registry_object(Pokemon, args), ".jpg"
 
     raise ValueError(f"Unsupported publisher: {publisher}")

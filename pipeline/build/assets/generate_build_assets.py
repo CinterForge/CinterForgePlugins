@@ -34,7 +34,7 @@ import mimetypes
 import os
 import re
 from pathlib import Path
-from common.input_csv import family_exists, load_csv_workbook
+from common.input_csv import family_exists, family_files, load_csv_workbook
 import shutil
 import subprocess
 import sys
@@ -55,62 +55,37 @@ def builds_root(repo_root: Path) -> Path:
 
 # Make this script runnable directly from the build folder without relying on a
 # caller-provided PYTHONPATH.
-for candidate in (str(SERVER_DIR), str(REPO_ROOT_DEFAULT)):
+for candidate in (str(SERVER_DIR), str(REPO_ROOT_DEFAULT), str(SCRIPT_DIR.parents[2])):
     if candidate not in sys.path:
         sys.path.insert(0, candidate)
 
 from common.unicode_paths import assistant_project_entries, resolve_existing_path
+from pipeline.stage.models.pack_discovery import discover_svg_products
 
-# CinterForge/PSD dependencies are imported lazily.  Setup uses this script only
-# to package Research/Examples, and that path should not require psd_tools/Pillow.
+# Card IO is imported lazily so lightweight catalog and archive tools do not
+# need native imaging dependencies merely to inspect product definitions.
 _CINTER_HELPERS_LOADED = False
-psd_to_json = None
 UCI = None
 writeEXIF = None
-_copy_if_newer = None
 _safe_mtime = None
-_should_rebuild_template_zip = None
-_should_regenerate_template_json = None
-_template_runtime_asset_paths = None
 cinterforge_safe_uci_identifier = None
-hydrate_template_json_metadata = None
-_get_cached_embedded_json_blobs = None
 
 
 def _load_cinter_build_helpers() -> None:
-    global _CINTER_HELPERS_LOADED
-    global psd_to_json, UCI, writeEXIF
-    global _copy_if_newer, _safe_mtime, _should_rebuild_template_zip, _should_regenerate_template_json, _template_runtime_asset_paths
-    global cinterforge_safe_uci_identifier, hydrate_template_json_metadata, _get_cached_embedded_json_blobs
+    global _CINTER_HELPERS_LOADED, UCI, writeEXIF, _safe_mtime, cinterforge_safe_uci_identifier
     if _CINTER_HELPERS_LOADED:
         return
     try:
-        from cf.imaging.cinter_psd import psd_to_json as _psd_to_json
-        from cf.io.CinterUCI import UCI as _UCI, writeEXIF as _writeEXIF, get_cached_embedded_json_blobs as _get_cached_embedded_json_blobs_fn
-        from cf.io.CinterFileIO import (
-            _copy_if_newer as _copy_if_newer_fn,
-            _safe_mtime as _safe_mtime_fn,
-            _should_rebuild_template_zip as _should_rebuild_template_zip_fn,
-            _should_regenerate_template_json as _should_regenerate_template_json_fn,
-            _template_runtime_asset_paths as _template_runtime_asset_paths_fn,
-            cinterforge_safe_uci_identifier as _safe_identifier_fn,
-            hydrate_template_json_metadata as _hydrate_template_json_metadata_fn,
-        )
-    except Exception as exc:
-        fail(f"CinterForge build helpers unavailable. Run setup/install requirements first. Detail: {exc}")
-    psd_to_json = _psd_to_json
+        from cf.io.CinterUCI import UCI as _UCI, writeEXIF as _writeEXIF
+        from cf.io.CinterFileIO import _safe_mtime as _safe_mtime_fn
+        from cf.io.CinterFileIO import cinterforge_safe_uci_identifier as _safe_identifier_fn
+    except ImportError as exc:
+        fail(f"CinterForge build helpers unavailable. Run owner Setup first. Detail: {exc}")
     UCI = _UCI
     writeEXIF = _writeEXIF
-    _copy_if_newer = _copy_if_newer_fn
     _safe_mtime = _safe_mtime_fn
-    _should_rebuild_template_zip = _should_rebuild_template_zip_fn
-    _should_regenerate_template_json = _should_regenerate_template_json_fn
-    _template_runtime_asset_paths = _template_runtime_asset_paths_fn
     cinterforge_safe_uci_identifier = _safe_identifier_fn
-    hydrate_template_json_metadata = _hydrate_template_json_metadata_fn
-    _get_cached_embedded_json_blobs = _get_cached_embedded_json_blobs_fn
     _CINTER_HELPERS_LOADED = True
-
 
 def log(message: str) -> None:
     print(f"[generate_build_assets] {message}", flush=True)
@@ -777,222 +752,6 @@ def _zip_info_for_path(arcname: str, source_path: Path | None = None) -> zipfile
     return zi
 
 
-def _template_asset_path_strings(value: Any) -> list[str]:
-    """Collect local asset-path strings from PSD-exported template JSON.
-
-    The web compositor intentionally reads the paths written by psd_to_json
-    (for example ``layers/0001 Background.png``).  Build setup therefore packs
-    those exact files beside the JSON so automation can materialize the same
-    paths without changing compositor behavior.
-    """
-
-    out: list[str] = []
-    image_exts = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp")
-
-    def visit(node: Any) -> None:
-        if isinstance(node, dict):
-            for key, child in node.items():
-                key_text = str(key or "").lower()
-                if isinstance(child, str):
-                    text = child.replace("\\", "/").strip()
-                    clean = text.split("?", 1)[0].split("#", 1)[0]
-                    if clean.lower().endswith(image_exts) or key_text in {"src", "source", "path", "url", "image", "image_uri", "source_image"}:
-                        out.append(text)
-                else:
-                    visit(child)
-        elif isinstance(node, list):
-            for child in node:
-                visit(child)
-        elif isinstance(node, str):
-            text = node.replace("\\", "/").strip()
-            clean = text.split("?", 1)[0].split("#", 1)[0]
-            if clean.lower().endswith(image_exts):
-                out.append(text)
-
-    visit(value)
-    seen: set[str] = set()
-    deduped: list[str] = []
-    for item in out:
-        if not item or item.startswith(("data:", "http://", "https://", "template-card://")):
-            continue
-        safe = item.lstrip("/")
-        if not safe or ".." in Path(safe).parts:
-            continue
-        key = safe.lower()
-        if key in seen:
-            continue
-        seen.add(key)
-        deduped.append(safe)
-    return deduped
-
-
-def _write_template_payload_zip(zip_path: Path, template_id: str, template_json_path: Path, template_face_path: Path | None = None, template_card_path: Path | None = None) -> bool:
-    """Write the self-contained template payload zip used by writeEXIF.
-
-    MOD/Pack cards must contain the renderable template, not just the flattened
-    card face.  The zip includes the PSD JSON, every referenced layer image that
-    exists beside it, the flattened template/card JPG as a debug/source artifact,
-    and, when available, the complete generated template card JPEG from
-    Builds/Templates.  Embedding the whole template card gives automation one
-    durable object to preserve during later re-face runs without recursively
-    appending prior Pack/MOD outputs.
-    """
-
-    zip_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = zip_path.with_suffix(zip_path.suffix + ".tmp")
-    try:
-        template_json = json.loads(template_json_path.read_text(encoding="utf-8")) if template_json_path.is_file() else {}
-    except Exception as exc:
-        fail(f"Template JSON could not be read for {template_id}: {template_json_path} ({exc})")
-        template_json = {}
-
-    json_arcname = f"{template_id}.json"
-    with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
-        zf.writestr(_zip_info_for_path(json_arcname, template_json_path), json.dumps(template_json, indent=2, ensure_ascii=False).encode("utf-8"))
-        if template_face_path and template_face_path.is_file():
-            zf.writestr(_zip_info_for_path(f"Templates/{template_id}.jpg", template_face_path), template_face_path.read_bytes())
-        if template_card_path and template_card_path.is_file():
-            # Preserve the complete generated template card, including its own
-            # payload.  This is intentionally a single stable source card from
-            # Builds/Templates, not the Pack/MOD card being written, so repeated
-            # generate/finalize runs do not nest previous outputs and grow forever.
-            zf.writestr(_zip_info_for_path(f"TemplateCards/{template_id}.jpg", template_card_path), template_card_path.read_bytes())
-        base_dir = template_json_path.parent
-        for rel in _template_asset_path_strings(template_json):
-            source = (base_dir / rel).resolve()
-            try:
-                # Only pack files generated under the intermediate/template output
-                # tree. Missing paths are logged by the automation staging pass.
-                if not source.is_file() or base_dir.resolve() not in source.parents and source != base_dir.resolve():
-                    continue
-            except Exception:
-                continue
-            zf.writestr(_zip_info_for_path(rel, source), source.read_bytes())
-    if zip_path.exists() and _sha256_file(tmp_path) == _sha256_file(zip_path):
-        tmp_path.unlink()
-        return False
-    tmp_path.replace(zip_path)
-    return True
-
-
-
-def _template_payload_zip_has_template_card(zip_path: Path, template_id: str) -> bool:
-    """Return true when a template payload zip contains the complete template card.
-
-    Earlier Pack/MOD template payloads were built from the PSD sidecar folder only.
-    Those zips can still be newer than the PSD JSON/base image, so timestamp checks
-    alone leave MOD cards with tiny ~150 KB template bundles and no full generated
-    template card.  The contract for Pack thumbnails, Pack payload cards, and MOD
-    cards now requires TemplateCards/<template>.jpg so re-rendering can preserve one
-    complete template source without nesting prior Pack/MOD outputs.
-    """
-    if not zip_path.is_file():
-        return False
-    expected = f"TemplateCards/{template_id}.jpg"
-    try:
-        with zipfile.ZipFile(zip_path, "r") as zf:
-            return expected in set(zf.namelist())
-    except Exception as exc:
-        log(f"template payload zip unreadable; will rebuild {zip_path}: {exc}")
-        return False
-
-
-
-def _card_has_embedded_template_bundle(card_path: Path, template_id: str) -> bool:
-    """Return true when a generated card already embeds a renderable template bundle.
-
-    Setup and app-finalize both need Pack thumbnails to be self-contained in the
-    same way MOD cards are self-contained.  The check is intentionally generic:
-    it looks for the embedded template_json plus an asset list/package manifest
-    rather than testing specific PACK-* names or filesystem paths.
-    """
-    if not card_path.is_file():
-        return False
-    if _get_cached_embedded_json_blobs is None:
-        return False
-    try:
-        blobs = _get_cached_embedded_json_blobs(str(card_path)) or {}
-    except Exception as exc:
-        log(f"WARNING: could not inspect embedded template bundle for {card_path.name}: {exc}")
-        return False
-
-    template_json = blobs.get("template_json")
-    asset_list = blobs.get("asset_list")
-    if not isinstance(template_json, dict) or not isinstance(asset_list, list) or not asset_list:
-        return False
-
-    expected = str(template_id or "").strip().lower()
-    if not expected:
-        return True
-
-    # Prefer explicit path/name/id evidence, but do not fail cards produced by
-    # older payload writers that correctly expose template_json without naming
-    # it exactly after the template id.
-    for asset in asset_list:
-        if not isinstance(asset, dict):
-            continue
-        path = str(asset.get("path") or asset.get("id") or asset.get("name") or "").replace("\\", "/").lower()
-        role = str(asset.get("role") or "").lower()
-        if expected in path and (path.endswith(".json") or role in {"properties-json", "template-definition"}):
-            return True
-    return True
-
-
-def _embedded_card_pack_template_ids(card_path: Path) -> set[str]:
-    """Return top-level Pack template ids recorded in an existing card.
-
-    PackMasters are artwork outputs, so setup normally preserves an existing
-    face.  After introducing the separate ``pack_path`` column, however, an old
-    PackMaster may still identify itself as an INSTALL-Mod/content template.
-    In that case preserving the file keeps the exact bug we are trying to fix:
-    automation composites Pack text over the child/MOD PSD and authored Pack
-    smart-object artwork disappears.
-
-    Only top-level Pack face fields are considered here.  Nested installer and
-    content-template fields intentionally do not count, because those identify
-    cards inside the Pack rather than the visible PackMaster face.
-    """
-    if not card_path.is_file() or _get_cached_embedded_json_blobs is None:
-        return set()
-    try:
-        blobs = _get_cached_embedded_json_blobs(str(card_path)) or {}
-    except Exception as exc:
-        log(f"WARNING: could not inspect PackMaster template identity for {card_path.name}: {exc}")
-        return set()
-
-    ids: set[str] = set()
-    id_fields = (
-        "template_id",
-        "template",
-        "template_name",
-        "pack_template_id",
-        "pack_template",
-        "pack_template_name",
-    )
-    path_fields = (
-        "template_path",
-        "template_card_path",
-        "template_card_ref",
-        "template_source_ref",
-        "pack_path",
-        "pack_template_path",
-    )
-    for blob_name in ("card_json", "package_manifest"):
-        blob = blobs.get(blob_name)
-        if not isinstance(blob, dict):
-            continue
-        for key in id_fields:
-            value = str(blob.get(key) or "").strip()
-            if value:
-                ids.add(_template_name_from_path(value) or value)
-        for key in path_fields:
-            value = str(blob.get(key) or "").strip()
-            if value:
-                derived = _template_name_from_path(value)
-                if derived:
-                    ids.add(derived)
-    return {value for value in ids if value}
-
 
 
 def _jpeg_visible_payload_stripped_bytes(card_path: Path) -> tuple[bytes, int]:
@@ -1028,76 +787,60 @@ def _rewrite_file_as_visible_jpeg_only(card_path: Path, *, label: str) -> int:
     log(f"stripped old appended payload from {label}: {_display_path(REPO_ROOT_DEFAULT, card_path) if card_path.is_absolute() else card_path} removed={_format_bytes_display(stripped)}")
     return stripped
 
-def _write_pack_zip_if_changed(pack_path: Path, pack_manifest: dict[str, Any], cards: list[Path], template_json: Path | None = None, template_face: Path | None = None, template_card: Path | None = None, play_payloads: list[tuple[str, Path]] | None = None, template_svg: Path | None = None) -> bool:
-    """Write a deterministic inspectable pack zip only when content changes.
+def _write_pack_zip_if_changed(pack_path: Path, pack_manifest: dict[str, Any], cards: list[Path], template_card: Path | None = None, play_payloads: list[tuple[str, Path]] | None = None, template_svg: Path | None = None) -> bool:
+    """Write the install archive deterministically, before rendering its face.
 
-    Runtime launch extracts ``Templates/*.jpg`` from Pack payload cards into
-    ``Builds/SteamPipe/PlugIns/Templates``.  That folder is card-driven template
-    discovery, not a generic Pack preview bucket.  Keep the Pack wrapper/thumbnail
-    face out of ``Templates/`` so launch never has to guess whether a copied JPG
-    is a renderable template or merely the product-facing Pack card.
+    The Pack master is not an input to its own archive. The editable SVG,
+    generated template card, exact children and Story Play closure are.
     """
+    if template_svg is None or not template_svg.is_file():
+        fail(f"Pack {pack_path.name} has no SVG template to embed: {template_svg}")
+    if template_card is not None and not template_card.is_file():
+        fail(f"Pack {pack_path.name} requires a generated template Card: {template_card}")
     pack_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = pack_path.with_suffix('.zip.tmp')
-    manifest_bytes = json.dumps(pack_manifest, indent=2, ensure_ascii=False, sort_keys=True).encode('utf-8')
-    with zipfile.ZipFile(tmp_path, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
-        # The renderable template is carried by the embedded template card.
-        # PSD-derived JSON and its compositor textures are build intermediates,
-        # never Pack payload assets. Keep pack.json as product metadata below.
-        # The Pack master already supplies the visible JPEG face. Embedding a
-        # second Preview JPEG inside its payload duplicates that image and can
-        # carry stale artwork. Only editable SVG and declared assets belong here.
-        if template_card and template_card.is_file():
-            # Preserve the full generated template card as a stable source
-            # artifact inside the install payload archive.  This is the
-            # Builds/Templates card, not the Pack thumbnail being written, so
-            # repeated generate/finalize runs cannot recursively nest old Pack
-            # outputs and grow forever.
-            # Launch hydrates runtime template cards by extracting installable
-            # render templates from Templates/*.jpg.  This is safe because this
-            # branch writes the authoritative Builds/Templates card, not the
-            # Pack wrapper/thumbnail face.
-            zf.writestr(_zip_info_for_path(f'Templates/{template_card.name}', template_card), template_card.read_bytes())
-        # The Pack's own editable template must travel with the installed card.
-        # Do not rely on a template-card reference or JSON compositor output.
-        if template_svg is None or not template_svg.is_file():
-            raise RuntimeError(f"Pack {pack_path.name} has no SVG template to embed: {template_svg}")
-        zf.writestr(
-            _zip_info_for_path(f"SVG/{template_svg.name}", template_svg),
-            template_svg.read_bytes(),
-        )
-        zf.writestr(_zip_info_for_path('pack.json'), manifest_bytes)
-        # Interactive Fiction STORY relationships carry the complete project-owned
-        # Play closure. This makes the ordinary Pack payload the one artifact that
-        # Publish/Setup must transport; they do not need IF-specific side channels.
-        for story_id, play_root in sorted(play_payloads or [], key=lambda item: item[0].casefold()):
-            if not (play_root / 'index.html').is_file():
-                raise RuntimeError(f'{story_id}: Play payload is missing index.html: {play_root}')
-            for source in sorted((path for path in play_root.rglob('*') if path.is_file()), key=lambda path: path.as_posix().casefold()):
-                relative = source.relative_to(play_root).as_posix()
-                zf.writestr(_zip_info_for_path(f'Play/{story_id}/{relative}', source), source.read_bytes())
-        for card_path in sorted(cards, key=lambda item: item.name.lower()):
-            if not card_path.is_file():
-                raise FileNotFoundError(
-                    f"Pack {pack_path.name} requires a missing embedded card: {card_path}"
-                )
-            # Child MOD cards belong under MODS/.  Child template/support cards
-            # remain under Templates/ because launch intentionally materializes
-            # only those runtime-template cards from installed Pack payloads.
-            try:
+    tmp_path = pack_path.with_suffix(".zip.tmp")
+    try:
+        with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
+            members: dict[str, Path] = {}
+
+            def add_file(name: str, source: Path) -> None:
+                if not source.is_file():
+                    raise FileNotFoundError(f"Pack {pack_path.name} requires {source}")
+                if name in members:
+                    if members[name].resolve() == source.resolve():
+                        return
+                    raise ValueError(f"Pack {pack_path.name} has conflicting archive member {name}: {members[name]} and {source}")
+                members[name] = source
+                with source.open("rb") as input_stream, archive.open(_zip_info_for_path(name, source), "w", force_zip64=source.stat().st_size >= 2**31) as output_stream:
+                    shutil.copyfileobj(input_stream, output_stream, length=1024 * 1024)
+
+            if template_card is not None:
+                add_file(f"Templates/{template_card.name}", template_card)
+            add_file(f"SVG/{template_svg.name}", template_svg)
+            archive.writestr(
+                _zip_info_for_path("pack.json"),
+                json.dumps(pack_manifest, indent=2, ensure_ascii=False, sort_keys=True).encode("utf-8"),
+            )
+            for story_id, play_root in sorted(play_payloads or [], key=lambda item: item[0].casefold()):
+                if not (play_root / "index.html").is_file():
+                    fail(f"{story_id}: Play payload is missing index.html: {play_root}")
+                for source in sorted(play_root.rglob("*"), key=lambda path: path.as_posix().casefold()):
+                    relative = source.relative_to(play_root)
+                    if any(part.startswith(".") or part in {"__MACOSX", "Thumbs.db"} for part in relative.parts):
+                        continue
+                    if source.is_file():
+                        add_file(f"Play/{story_id}/{relative.as_posix()}", source)
+            for card_path in sorted(cards, key=lambda item: item.name.casefold()):
                 metadata = _read_card_json(card_path)
-            except Exception:
-                metadata = {}
-            card_type = str(metadata.get('card_type') or '') if isinstance(metadata, dict) else ''
-            path_text = card_path.as_posix().replace('\\', '/')
-            is_mod_card = card_type.upper().startswith('CINTER-MODS') or '/MODS/' in f'/{path_text}'
-            arc_root = 'MODS' if is_mod_card else 'Templates'
-            zf.writestr(_zip_info_for_path(f'{arc_root}/{card_path.name}', card_path), card_path.read_bytes())
-    if pack_path.exists() and _sha256_file(tmp_path) == _sha256_file(pack_path):
-        tmp_path.unlink()
-        return False
-    tmp_path.replace(pack_path)
-    return True
+                is_mod_card = str(metadata.get("card_type") or "").upper().startswith("CINTER-MODS")
+                arc_root = "MODS" if is_mod_card else "Templates"
+                add_file(f"{arc_root}/{card_path.name}", card_path)
+        if pack_path.is_file() and _sha256_file(tmp_path) == _sha256_file(pack_path):
+            return False
+        tmp_path.replace(pack_path)
+        return True
+    finally:
+        tmp_path.unlink(missing_ok=True)
 
 def _validate_pack_payload_archive(pack_path: Path, expected_svg: Path, cards: list[Path]) -> None:
     """Reject stale or legacy Pack payloads before they reach a DLC card.
@@ -1134,7 +877,9 @@ def _validate_pack_payload_archive(pack_path: Path, expected_svg: Path, cards: l
             matches = [name for name in names if name in (f"Templates/{card.name}", f"MODS/{card.name}")]
             if len(matches) != 1:
                 fail(f"Pack payload must contain exactly one copy of {card.name}: {pack_path}")
-            if archive.read(matches[0]) != card.read_bytes():
+            with archive.open(matches[0]) as stream:
+                embedded_hash = hashlib.file_digest(stream, "sha256").hexdigest()
+            if embedded_hash != _sha256_file(card):
                 fail(f"Pack payload carries an outdated card: {pack_path}: {card.name}")
 
 
@@ -1241,45 +986,6 @@ def _resolve_artwork_placeholder(repo_root: Path) -> Path:
     fail(f"Artwork placeholder image not found: {candidate}")
     return candidate
 
-def _render_psd_flat_image(psd_path: Path, image_path: Path, sidecar_json_path: Path) -> None:
-    """Render the flattened PSD image used as the visible card face.
-
-    Pack and MODS cards are product/build cards, not user-authored template
-    instances.  Their visible image is the checked-in PSD itself; payload assets
-    are embedded separately into the JPEG by writeEXIF().
-    """
-    _load_cinter_build_helpers()
-    if not psd_path.is_file():
-        fail(f"Required PSD image source not found: {psd_path}")
-    image_path.parent.mkdir(parents=True, exist_ok=True)
-    sidecar_json_path.parent.mkdir(parents=True, exist_ok=True)
-    # The sidecar JSON is part of the card package contract, not a disposable
-    # render byproduct.  A Pack card can keep an up-to-date flattened JPG while
-    # its sidecar JSON is missing or stale; in that state writeEXIF embeds only
-    # pack.json and Collection falls back to the wrong template panel.
-    image_mtime = _safe_mtime(str(image_path)) if image_path.is_file() else 0.0
-    sidecar_mtime = _safe_mtime(str(sidecar_json_path)) if sidecar_json_path.is_file() else 0.0
-    psd_mtime = _safe_mtime(str(psd_path))
-    needs_render = (not image_path.is_file()) or (not sidecar_json_path.is_file()) or (psd_mtime > image_mtime) or (psd_mtime > sidecar_mtime)
-    if needs_render:
-        log(f"render PSD image/template JSON {psd_path} -> {image_path}, {sidecar_json_path}")
-        psd_to_json(str(psd_path), str(image_path), str(sidecar_json_path))
-
-
-
-
-def _template_sidecar_output(root: Path, stem: str) -> tuple[Path, Path]:
-    """Return isolated base image/template JSON paths for one PSD render.
-
-    psd_to_json writes relative layer images beside the JSON, normally under a
-    plain ``layers/`` folder.  Reusing one intermediate directory for many PSDs
-    lets later renders overwrite earlier ``layers/0001...`` files.  Keep each
-    template render in its own folder so layer references remain local to the
-    sidecar JSON that names them.
-    """
-    safe_stem = _safe_output_stem(stem or "Template", "Template")
-    folder = root / safe_stem
-    return folder / f"{safe_stem}.base.jpg", folder / f"{safe_stem}.base.json"
 
 
 def _remove_shared_layers_folder(root: Path, label: str) -> None:
@@ -1323,11 +1029,6 @@ def _prune_generated_sidecar_folders(root: Path, keep_dirs: list[Path], label: s
         shutil.rmtree(child)
         log(f"removed stale generated {label} sidecar folder {child}")
 
-def _pack_template_psd(repo_root: Path, template_name: str) -> Path:
-    candidate = repo_root / "CinterForgePlugins" / "Templates" / template_name / f"{template_name}.psd"
-    if not candidate.is_file():
-        fail(f"Pack template PSD not found: {candidate}")
-    return candidate
 
 
 def _safe_output_stem(name: str, fallback: str = "Card") -> str:
@@ -1462,7 +1163,7 @@ def _stage_assistant_generated_rag(template_folder: Path, rag_dir: Path | None, 
 TEMPLATE_PAYLOAD_FORMAT = "template-svg-rendered-v2"
 
 
-def _render_svg_card_face(svg_path: Path, jpeg_path: Path) -> None:
+def _render_svg_card_face(svg_path: Path, jpeg_path: Path, *, composed_svg: bytes | None = None) -> None:
     """Render the exact SVG carried by a template card into its visible JPEG face.
 
     This is build-time rendering; no browser compositor or PSD preview is used.
@@ -1476,7 +1177,8 @@ def _render_svg_card_face(svg_path: Path, jpeg_path: Path) -> None:
         fail(f"SVG card rendering requires CairoSVG and Pillow: {exc}")
 
     try:
-        png_bytes = cairosvg.svg2png(url=str(svg_path))
+        png_bytes = (cairosvg.svg2png(bytestring=composed_svg, url=str(svg_path))
+                     if composed_svg is not None else cairosvg.svg2png(url=str(svg_path)))
         with Image.open(io.BytesIO(png_bytes)) as rendered:
             if rendered.width <= 0 or rendered.height <= 0:
                 fail(f"SVG rendered to an empty image: {svg_path}")
@@ -1489,27 +1191,27 @@ def _render_svg_card_face(svg_path: Path, jpeg_path: Path) -> None:
         fail(f"Failed to render SVG card face {svg_path}: {exc}")
 
 
-def _render_product_svg(psd_path: Path, intermediate_json: Path, jpeg_path: Path) -> Path:
-    """Build a product face from its SVG, retaining PSD conversion as an input route.
+def _canonical_product_svg(repo_root: Path, template_id: str) -> Path:
+    """Resolve exactly one authored SVG in the canonical template library."""
+    svg_root = builds_root(repo_root) / "Templates" / "SVG"
+    matches = [path for path in svg_root.rglob("*.svg")
+               if path.is_file() and path.stem.casefold() == template_id.casefold()
+               and not any(part.startswith(".") or part == "__MACOSX"
+                           for part in path.relative_to(svg_root).parts)]
+    if len(matches) != 1:
+        fail(f"Expected exactly one canonical SVG for {template_id}: {matches} (root={svg_root})")
+    return matches[0]
 
-    Authored SVGs take precedence. Generated SVGs are intermediates, never
-    written back over an authored file.
-    """
-    authored_svg = psd_path.with_suffix(".svg")
-    if authored_svg.is_file():
-        svg_path = authored_svg
-    else:
-        from cf.imaging.json_to_svg import convert_json_to_svg
 
-        if not intermediate_json.is_file():
-            fail(f"Cannot build SVG without template JSON: {intermediate_json}")
-        svg_path = intermediate_json.with_suffix(".svg")
-        convert_json_to_svg(intermediate_json, svg_path)
-        if not svg_path.is_file():
-            fail(f"SVG conversion produced no file: {svg_path}")
+def _render_product_svg(svg_path: Path, jpeg_path: Path, metadata: dict[str, Any]) -> Path:
+    """Render a product face from embedded controls, never PSD or JSON layout."""
+    from cf.imaging.svg_card_compositor import compose_svg
+    from cf.imaging.template_controls import jsonify_key
 
+    fields = {jsonify_key(str(key)): value for key, value in metadata.items()}
+    composed = compose_svg(svg_path.read_bytes(), fields)
     jpeg_path.parent.mkdir(parents=True, exist_ok=True)
-    _render_svg_card_face(svg_path, jpeg_path)
+    _render_svg_card_face(svg_path, jpeg_path, composed_svg=composed)
     return svg_path
 
 
@@ -1520,15 +1222,26 @@ def _embed_product_svg(jpeg_path: Path, svg_path: Path, metadata: dict[str, Any]
         with zipfile.ZipFile(archive_path, "w", zipfile.ZIP_DEFLATED) as archive:
             archive.write(svg_path, svg_path.name)
         writeEXIF(str(jpeg_path), json.dumps(metadata, ensure_ascii=False), "", str(archive_path))
+        from cf.io.CinterUCI import get_embedded_asset_from_card
+
+        embedded = get_embedded_asset_from_card(str(jpeg_path), svg_path.name)
+        if not embedded or embedded[0] != svg_path.read_bytes():
+            fail(f"Loaded product Card is missing its exact SVG: {jpeg_path}: {svg_path.name}")
+        if _read_card_json(jpeg_path).get("uci") != metadata.get("uci"):
+            fail(f"Loaded product Card has incorrect UCI: {jpeg_path}")
     finally:
         archive_path.unlink(missing_ok=True)
 
 
 def _cinter_card_model_source(repo_root: Path) -> tuple[Path, dict[str, Any]]:
     """Resolve the sole card-embedded model from the authored HuggingFace catalog."""
-    catalog = SCRIPT_DIR / "input" / "HuggingFace.csv"
-    with catalog.open(encoding="utf-8-sig", newline="") as stream:
-        selected = [row for row in csv.DictReader(stream) if row.get("Card Payload") == "Cinter"]
+    # The model owner has the single authored catalog, shared with BuiltIn preparation.
+    plugin_root = SCRIPT_DIR.parents[2]
+    if str(plugin_root) not in sys.path:
+        sys.path.insert(0, str(plugin_root))
+    from pipeline.build.models.model_pipeline import entries
+
+    selected = [row for row in entries() if row.get("Card Payload") == "Cinter"]
     if len(selected) != 1 or selected[0].get("Precision") != "q4_k_m":
         raise RuntimeError("HuggingFace.csv must designate exactly Pleias Q4_K_M for Cinter")
     row = selected[0]
@@ -1536,7 +1249,11 @@ def _cinter_card_model_source(repo_root: Path) -> tuple[Path, dict[str, Any]]:
     model = folder / row["File Name"]
     manifest = folder / "cinterforge-model.json"
     if not model.is_file() or not manifest.is_file():
-        raise RuntimeError(f"Cinter card requires prepared Pleias Q4 model and manifest: {folder}; run --update-data")
+        raise RuntimeError(
+            f"Cinter Card requires prepared Pleias Q4 model and manifest: {folder}. "
+            "Run Plugins model preparation: "
+            "python3 pipeline/build/models/model_pipeline.py prepare --builds <shared Builds path>"
+        )
     metadata = json.loads(manifest.read_text(encoding="utf-8"))
     if metadata.get("precision") != "q4_k_m" or metadata.get("filename") != model.name:
         raise RuntimeError(f"Pleias Q4 preparation manifest disagrees with HuggingFace.csv: {manifest}")
@@ -1613,7 +1330,10 @@ def generate_template_cards(repo_root: Path, *, only_templates: set[str] | None 
 
     svg_sources: dict[str, Path] = {}
     for source in sorted(svg_root.rglob("*.svg"), key=lambda path: path.as_posix().casefold()):
-        if source.name.startswith("._") or not source.is_file():
+        if not source.is_file() or any(
+            part.startswith(".") or part == "__MACOSX"
+            for part in source.relative_to(svg_root).parts
+        ):
             continue
         key = source.stem.casefold()
         if key in svg_sources:
@@ -1713,19 +1433,24 @@ def generate_template_cards(repo_root: Path, *, only_templates: set[str] | None 
 
 
 def _read_card_json(card_path: Path) -> dict[str, Any]:
+    """Read the existing Card payload's first block, not a separate sidecar."""
+    from cf.io.CinterUCI import _read_embedded_payload_blocks_from_card
+
+    blocks, version = _read_embedded_payload_blocks_from_card(str(card_path))
+    if not blocks or version not in (1, 2, 3):
+        raise ValueError(f"Missing or unsupported loaded Card payload: {card_path} (version={version})")
     try:
-        from cf.io.CinterUCI import getCardJSON
-        data = getCardJSON(str(card_path))
-        if isinstance(data, dict):
-            return data
-    except Exception:
-        pass
-    return {}
+        data = json.loads(blocks[0].decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Invalid Card metadata: {card_path}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ValueError(f"Card metadata is not an object: {card_path}")
+    return data
 
 
 def _find_pack_spreadsheet(repo_root: Path) -> Path | None:
     """Return the authored Pack CSV family identifier when installed."""
-    family = Path("CinterForge Packs")
+    family = repo_root / "CinterForgeServer" / "cf" / "build_cinterforge" / "input" / "CinterForge Packs"
     return family if family_exists(family) else None
 
 def _normalize_pack_type(raw_value: Any) -> str:
@@ -1928,50 +1653,29 @@ def _validate_source_routing_manifests(repo_root: Path, template_dir: Path) -> l
     return manifests
 
 
-def _resolve_pack_psd_column(repo_root: Path, row: dict[str, Any], column_names: tuple[str, ...], *, label: str, pack_name: str, artifact_name: str, required: bool = True, allow_missing: bool = False) -> Path | None:
-    """Resolve a Pack spreadsheet PSD path column and fail with row context.
+def _product_template_id(value: Any) -> str:
+    """Read an explicit template identity, without opening an old layout file.
 
-    Pack rows now carry two separate PSD contracts:
-    ``pack_path`` is the visible Pack thumbnail/card template, while
-    ``template_path`` is the template used for child cards or installer MOD
-    cards inside that Pack.  Keeping those paths distinct prevents INSTALL-Mod
-    artwork slots from being treated as authored Pack artwork.
+    Catalogs from before the SVG cutover may still contain PSD filenames.
+    They are identifiers only; there is no PSD renderer or search fallback.
     """
+    name = str(value or "").strip().replace("\\", "/").rsplit("/", 1)[-1]
+    if not name or name in {".", ".."}:
+        fail(f"Missing product template identity: {value!r}")
+    suffix = Path(name).suffix.lower()
+    if suffix in {".svg", ".psd"}:
+        return Path(name).stem
+    return name
+
+
+def _resolve_pack_svg_column(repo_root: Path, row: dict[str, Any], column_names: tuple[str, ...], *, label: str, pack_name: str, artifact_name: str, required: bool = True) -> Path | None:
+    """Read an explicit catalog reference; selected products resolve it to SVG."""
     value = _spreadsheet_row_value(row, *column_names)
     if not str(value or "").strip():
         if required:
             fail(f"Pack spreadsheet row is missing {label} for {pack_name} ({artifact_name}). Add {label} to the row.")
         return None
-    resolved = _repo_relative_path_from_workbook(repo_root, value)
-    if resolved is None:
-        fail(f"Pack spreadsheet {label} could not be resolved for {pack_name} ({artifact_name}): {value}")
-
-    # Assistant metadata owns every migrated PSD, even when a downloaded legacy
-    # Templates tree happens to recreate the old workbook path.  Resolve by the
-    # authored PSD filename first so the same template cannot enter dependency
-    # maps twice under both its obsolete and authoritative physical locations.
-    assistant_resolved = _resolve_assistant_psd_by_filename(repo_root, Path(str(value)).name)
-    if assistant_resolved is not None:
-        if assistant_resolved.resolve() != resolved.resolve():
-            log(f"resolved Pack spreadsheet {label} through authoritative Assistant metadata: {value} -> {assistant_resolved}")
-        resolved = assistant_resolved
-    elif not resolved.is_file():
-        if allow_missing:
-            if required:
-                log(
-                    f"deferred missing Pack spreadsheet {label} for {pack_name} ({artifact_name}) "
-                    f"until dirty-target generation selects that Pack: {resolved}"
-                )
-                return resolved
-            log(
-                f"ignored stale optional Pack spreadsheet {label} for {pack_name} ({artifact_name}); "
-                f"exact Cards rows do not require that PSD unless installer/mapping metadata still references it: {resolved}"
-            )
-            return None
-        fail(f"Pack spreadsheet {label} does not exist for {pack_name} ({artifact_name}): {resolved}")
-    if resolved.suffix.lower() != ".psd":
-        fail(f"Pack spreadsheet {label} must point to a PSD for {pack_name} ({artifact_name}): {resolved}")
-    return resolved
+    return Path(_product_template_id(value) + ".svg")
 
 
 def _pack_template_path_from_row(repo_root: Path, row: dict[str, Any], pack_name: str, artifact_name: str) -> Path | None:
@@ -1982,7 +1686,7 @@ def _pack_template_path_from_row(repo_root: Path, row: dict[str, Any], pack_name
     Rows that list exact Cards do not need a separate content template, so this
     resolver is intentionally optional.
     """
-    return _resolve_pack_psd_column(
+    return _resolve_pack_svg_column(
         repo_root,
         row,
         (
@@ -2003,25 +1707,12 @@ def _pack_template_path_from_row(repo_root: Path, row: dict[str, Any], pack_name
         pack_name=pack_name,
         artifact_name=artifact_name,
         required=False,
-        allow_missing=True,
     )
 
 
 def _pack_face_path_from_row(repo_root: Path, row: dict[str, Any], pack_name: str, artifact_name: str) -> Path:
-    """Resolve the visible Pack card PSD declared by required ``pack_path``.
-
-    Spreadsheet parsing must remain data-only.  Update Artwork intentionally
-    evaluates every enabled Pack row before it knows which Pack masters are
-    actually dirty; failing here on an unrelated historical Pack PSD makes one
-    stale row block every artwork update.  Keep the column itself required, but
-    defer the file-existence check until ``generate_packs`` has applied the exact
-    dirty Pack selection.  The selected Pack is still validated by
-    ``_pack_template_psd_from_spec`` immediately before any rendering/packaging.
-
-    Falling back to ``template_path`` remains forbidden: INSTALL-Mod templates
-    are content templates, not visible Pack faces.
-    """
-    return _resolve_pack_psd_column(
+    """Read the required visible Pack face, distinct from its content template."""
+    return _resolve_pack_svg_column(
         repo_root,
         row,
         ("pack_path", "Pack Path", "Pack PSD", "Pack Template", "Pack Template Path", "pack_template_path"),
@@ -2029,35 +1720,28 @@ def _pack_face_path_from_row(repo_root: Path, row: dict[str, Any], pack_name: st
         pack_name=pack_name,
         artifact_name=artifact_name,
         required=True,
-        allow_missing=True,
-    ) or Path()
+    )
 
 
 def _template_id_from_template_path(template_path: Path) -> str:
-    """Use the concrete PSD stem as the embedded template id."""
-    return _safe_output_stem(template_path.stem, "PackTemplate")
+    """Use the authored SVG stem as the embedded template identity."""
+    return _product_template_id(template_path)
 
 
-def _pack_template_psd_from_spec(repo_root: Path, spec: dict[str, Any]) -> Path:
-    """Resolve the visible Pack thumbnail PSD from spreadsheet pack_path."""
-    template_path = spec.get("pack_path") or spec.get("pack_template_path") or spec.get("template_path")
+def _pack_template_svg_from_spec(repo_root: Path, spec: dict[str, Any]) -> Path:
+    """Resolve only the explicitly declared visible Pack face."""
+    template_path = spec.get("pack_path") or spec.get("pack_template_path")
     if not template_path:
         fail(f"Pack row {spec.get('name') or spec.get('title')} has no pack_path. Pack template inference is not allowed.")
-    candidate = Path(str(template_path)).expanduser()
-    if not candidate.is_file():
-        fail(f"Pack pack_path no longer exists for {spec.get('name') or spec.get('title')}: {candidate}")
-    return candidate
+    return _canonical_product_svg(repo_root, _product_template_id(template_path))
 
 
-def _pack_content_template_psd_from_spec(repo_root: Path, spec: dict[str, Any]) -> Path:
-    """Resolve the child/installer template PSD from spreadsheet template_path."""
-    template_path = spec.get("content_template_path") or spec.get("template_path")
+def _pack_content_template_svg_from_spec(repo_root: Path, spec: dict[str, Any]) -> Path:
+    """Resolve the explicitly declared child/installer template."""
+    template_path = spec.get("content_template_path")
     if not template_path:
         fail(f"Pack row {spec.get('name') or spec.get('title')} has no template_path for child card/installer contents.")
-    candidate = Path(str(template_path)).expanduser()
-    if not candidate.is_file():
-        fail(f"Pack template_path no longer exists for {spec.get('name') or spec.get('title')}: {candidate}")
-    return candidate
+    return _canonical_product_svg(repo_root, _product_template_id(template_path))
 
 
 def _pack_card_output_path(repo_root: Path, row_card_path: Any, pack_type: str, fallback_name: str) -> Path:
@@ -2078,11 +1762,6 @@ def _pack_card_output_path(repo_root: Path, row_card_path: Any, pack_type: str, 
             filename = raw_path.name
         elif raw_path.name:
             filename = f"{raw_path.name}.jpg"
-        parts = [str(part) for part in raw_path.parts]
-        if "Intermediates" in parts and "PackMasters" in parts:
-            resolved = _repo_relative_path_from_workbook(repo_root, raw)
-            if resolved:
-                return resolved if resolved.suffix.lower() == ".jpg" else resolved.with_suffix(".jpg")
     return build_packs_root(repo_root) / normalized_type / filename
 
 
@@ -2234,15 +1913,9 @@ def _steam_safe_folder_name(value: Any, fallback: str = "DLC") -> str:
 
 
 def _pack_models_folder_name(spec: dict[str, Any]) -> str:
-    """Return the Pack DLC depot folder for a Pack spreadsheet row.
-
-    Packs are their own Steam DLCs.  Their fully-loaded Pack payload card is
-    staged into Builds/Models/<Pack Steam Name>/Cards, not into any mapped
-    model/content DLC folder.  The Pack card metadata still records bound DLCs
-    so the runtime can manage/install/remove the associated model downloads.
-    """
+    """Return the payload directory keyed by the CinterForge content ID."""
     return _steam_safe_folder_name(
-        spec.get("steam_app_name")
+        spec.get("content_id")
         or spec.get("pack_name")
         or spec.get("name")
         or spec.get("title")
@@ -2349,12 +2022,21 @@ def _write_pack_payload_card(
         "download_size": pack_download_size,
         "Download Size (text)": pack_download_size,
         "steam_app_id": str(spec.get("steam_app_id") or pack_manifest.get("steam_app_id") or ""),
-        "steam_app_name": str(spec.get("steam_app_name") or pack_manifest.get("steam_app_name") or pack_folder_name),
+        "steam_app_name": "",
         "pack_models_folder": _display_path(repo_root, cards_dir.parent),
         "models_folder": _display_path(repo_root, cards_dir.parent),
         "payload_card_image": _display_path(repo_root, payload_card_path),
     })
     writeEXIF(str(payload_card_path), json.dumps(payload, ensure_ascii=False), "", str(pack_path))
+    from cf.io.CinterUCI import get_embedded_asset_from_card
+
+    with zipfile.ZipFile(pack_path) as archive:
+        embedded = get_embedded_asset_from_card(str(payload_card_path), svg_entries[0])
+        if not embedded or embedded[0] != archive.read(svg_entries[0]):
+            fail(f"Pack payload Card is missing its exact SVG: {payload_card_path}")
+    actual = _read_card_json(payload_card_path)
+    if actual.get("uci") != payload.get("uci") or actual.get("download_size_bytes") != pack_path.stat().st_size:
+        fail(f"Pack payload Card metadata does not match the generated archive: {payload_card_path}")
     log(f"wrote pack payload card {_display_path(repo_root, payload_card_path)} -> pack depot root {_display_path(repo_root, cards_dir.parent)}")
     return payload_card_path
 
@@ -2436,11 +2118,7 @@ def _pack_row_unavailable_external_assistant(repo_root: Path, row: dict[str, Any
 
 def _iter_pack_spreadsheet_specs(path: Path, repo_root: Path) -> list[dict[str, Any]]:
     """Read enabled Pack rows from CinterForge Packs CSV inputs."""
-    try:
-        wb = load_csv_workbook(path)
-    except Exception as exc:
-        log(f"WARNING: could not read Pack spreadsheet {path}: {exc}")
-        return []
+    wb = load_csv_workbook(path)
 
     specs: list[dict[str, Any]] = []
     for ws in wb.worksheets:
@@ -2584,278 +2262,80 @@ def _parse_pack_count_cell(value: Any, row_label: str) -> int | None:
     return int(numeric)
 
 
-def _expand_pack_variant_cards_from_template_path(template_root: Path, pack_template_psd: Path) -> list[str]:
-    """Expand [*] using concrete content-card PSD siblings.
+def _expand_pack_variant_cards_from_template_path(template_root: Path, pack_template_svg: Path, *, require_generated: bool = True) -> list[str]:
+    """Expand [*] using concrete content-card SVG siblings.
 
     Pack folders can contain both content card templates and a visible Pack
-    wrapper PSD, for example CRAFTMASTER-Skin.psd plus
-    PACK-CRAFTMASTER-Skin.psd.  The Pack wrapper is generated into
+    wrapper SVG, for example CRAFTMASTER-Skin.svg plus
+    PACK-CRAFTMASTER-Skin.svg.  The Pack wrapper is generated into
     Builds/Templates so automation can render Pack thumbnails, but it is not a
     child card inside the Pack archive.  Exclude PACK-* files from wildcard
     expansion so Count continues to describe only the authored content cards.
     """
-    sibling_psds = sorted(
-        [p for p in pack_template_psd.parent.glob("*.psd") if p.is_file() and not p.name.startswith(".")],
+    sibling_svgs = sorted(
+        [p for p in pack_template_svg.parent.glob("*.svg") if p.is_file() and not p.name.startswith(".")],
         key=lambda p: p.stem.lower(),
     )
     variant_stems: list[str] = []
     skipped_pack_wrappers: list[str] = []
-    wrapper_base_stem = pack_template_psd.stem[5:] if pack_template_psd.stem.upper().startswith("PACK-") else ""
-    for psd in sibling_psds:
-        if psd.stem == pack_template_psd.stem:
+    wrapper_base_stem = pack_template_svg.stem[5:] if pack_template_svg.stem.upper().startswith("PACK-") else ""
+    for svg in sibling_svgs:
+        if svg.stem == pack_template_svg.stem:
             continue
-        if wrapper_base_stem and psd.stem == wrapper_base_stem:
-            # When Cards=[*] is anchored from PACK-<Template>.psd, the
-            # unprefixed <Template>.psd is the editable source template, not a
+        if wrapper_base_stem and svg.stem == wrapper_base_stem:
+            # When Cards=[*] is anchored from PACK-<Template>.svg, the
+            # unprefixed <Template>.svg is the editable source template, not a
             # child card variant.  Do not count it as Pack content.
             continue
-        if psd.stem.upper().startswith("PACK-"):
-            skipped_pack_wrappers.append(psd.stem)
+        if svg.stem.upper().startswith("PACK-"):
+            skipped_pack_wrappers.append(svg.stem)
             continue
-        variant_stems.append(psd.stem)
-    names = variant_stems if variant_stems else [pack_template_psd.stem]
+        variant_stems.append(svg.stem)
+    if not variant_stems and pack_template_svg.stem.upper().startswith("PACK-"):
+        fail(f"Pack Cards=[*] has no authored content SVGs beside {pack_template_svg}")
+    names = variant_stems if variant_stems else [pack_template_svg.stem]
     if skipped_pack_wrappers:
-        log(f"Pack Cards=[*] ignored Pack wrapper PSD(s) beside {pack_template_psd.stem}: {skipped_pack_wrappers}")
+        log(f"Pack Cards=[*] ignored Pack wrapper SVG(s) beside {pack_template_svg.stem}: {skipped_pack_wrappers}")
     missing = [name for name in names if not (template_root / f"{name}.jpg").is_file()]
-    if missing:
-        fail(f"Pack Cards=[*] for {pack_template_psd} expanded to missing generated template cards: {missing}")
+    if require_generated and missing:
+        fail(f"Pack Cards=[*] for {pack_template_svg} expanded to missing generated template cards: {missing}")
     return names
 
 
 def _pack_data_reference_catalog(repo_root: Path) -> dict[str, dict[str, Any]]:
-    """Return exact non-card relationship IDs accepted by Pack ``Cards`` cells.
+    """Resolve Story relationships from authored Projects and generated Game/Play."""
+    from cf.ifserver.data.project_paths import project_game_root
 
-    ``Cards`` is the authored list of things a Pack provides.  Most entries are
-    generated template-card IDs, but model/data Packs also reference a DLC
-    workbook tab or a RAG topic tab.  Those relationship entries are metadata;
-    they are not expected to exist as ``Builds/Templates/Output/<name>.jpg``.
-    """
-    catalog: dict[str, dict[str, Any]] = {}
-
-    def add(reference_id: Any, *, kind: str, source: Path, extra: dict[str, Any] | None = None) -> None:
-        key = str(reference_id or "").strip()
-        if not key:
-            return
-        entry: dict[str, Any] = {
-            "id": key,
-            "kind": kind,
-            "source": _display_path(repo_root, source),
-        }
-        if extra:
-            entry.update(extra)
-        catalog[key] = entry
-
-    try:
-        from openpyxl import load_workbook
-    except Exception as exc:
-        fail(f"openpyxl is required to resolve Pack data relationships: {exc}")
-
-    # IF story IDs in Pack Cards cells are product relationships to standalone story Packs.
-    try:
-        from cf.ifserver.data.project_catalog import generate_projects_manifest
-
-        # update-data writes this manifest only after resolving Agatha's authored
-        # project membership into the runnable story products.  Keep that
-        # distinction here too: an authored Series such as STORY-Frobozz is a
-        # valid Pack relationship, but it is intentionally absent from this
-        # runnable-product manifest and therefore owns no Play payload.
-        runnable_manifest = (
-            builds_root(repo_root)
-            / "InteractiveFiction"
-            / "Intermediates"
-            / "ProductStaging"
-            / "Interactive Fiction Starter Pack"
-            / "interactive_fiction.json"
-        )
-        runnable_story_ids: set[str] | None = None
-        if runnable_manifest.is_file():
-            runnable_payload = json.loads(runnable_manifest.read_text(encoding="utf-8"))
-            items = runnable_payload.get("items")
-            if not isinstance(items, list):
-                fail(f"Interactive Fiction runnable-product manifest is missing items[]: {runnable_manifest}")
-            runnable_story_ids = {
-                str(item.get("story_id") or "").strip()
-                for item in items
-                if isinstance(item, dict) and str(item.get("story_id") or "").strip()
-            }
-
-        # Production project authority lives under Builds/InteractiveFiction/Projects.
-        # Preserve project_type here. Series/metaprojects are valid authored Pack
-        # relationships, but deliberately have no standalone Play closure.
-        project_catalog = generate_projects_manifest(
-            mode="editor",
-            publish=False,
-            include_files=False,
-        )
-        for project in project_catalog.get("projects", []):
-            if not isinstance(project, dict):
-                continue
-            story_id = str(project.get("id") or "").strip()
-            if not story_id:
-                continue
-            project_type = str(project.get("project_type") or "Story").strip() or "Story"
-            project_root = builds_root(repo_root) / "InteractiveFiction" / "Projects" / story_id
-            source = project_root if project_type == "Series" else project_root / "Play"
-            add(
-                story_id,
-                kind="interactive-fiction-story-pack",
-                source=source,
-                extra={
-                    "story_id": story_id,
-                    "title": str(project.get("title") or story_id.removeprefix("STORY-").replace("-", " ")),
-                    "project_type": project_type,
-                    "runtime_pack_required": (
-                        story_id in runnable_story_ids
-                        if runnable_story_ids is not None
-                        else project_type != "Series"
-                    ),
-                },
-            )
-    except Exception as exc:
-        fail(f"Could not enumerate Interactive Fiction story Pack relationships: {exc}")
-
-    dlc_workbook = _find_dlc_spreadsheet(repo_root)
-    if dlc_workbook and family_exists(dlc_workbook):
-        wb = load_csv_workbook(dlc_workbook)
-        for ws in wb.worksheets:
-            add(ws.title, kind="dlc-sheet", source=dlc_workbook, extra={"sheet": ws.title})
-
-    # Pack Cards cells may also name a heading from the authored DLC Mappings
-    # worksheet in CinterForge Packs CSV inputs.  A heading is a relationship object,
-    # not a generated template card, and therefore must be accepted exactly the
-    # same way DLC workbook sheet names and RAG topic IDs are accepted.  This is
-    # particularly important for the Interactive Fiction Assistant Pack, whose
-    # authored Cards list contains ``Interactive Fiction Starter Pack`` to bind
-    # the Assistant pack to its installer DLC mapping.
-    pack_workbook = _find_pack_spreadsheet(repo_root)
-    if pack_workbook and family_exists(pack_workbook):
-        wb = load_csv_workbook(pack_workbook)
-        if "DLC Mappings" in wb.sheetnames:
-            ws = wb["DLC Mappings"]
-            current_heading = ""
-            current_row = 0
-            mapping_rows: dict[str, list[dict[str, str]]] = {}
-            for row_number, values in enumerate(ws.iter_rows(values_only=True), start=1):
-                cells = [str(v).strip() if v is not None else "" for v in values]
-                if not any(cells):
-                    continue
-                first = cells[0]
-                app_id, dlc_name = _steam_appid_and_name(first)
-                if app_id:
-                    if current_heading:
-                        mapping_rows.setdefault(current_heading, []).append({
-                            "appid": app_id,
-                            "name": dlc_name or first,
-                            "support": cells[1] if len(cells) > 1 else "",
-                        })
-                    continue
-                current_heading = first
-                current_row = row_number
-                mapping_rows.setdefault(current_heading, [])
-                add(
-                    current_heading,
-                    kind="pack-dlc-mapping",
-                    source=pack_workbook,
-                    extra={"sheet": "DLC Mappings", "source_row": current_row},
-                )
-            # Preserve the concrete mapped DLC rows as useful Pack metadata.
-            for heading, rows in mapping_rows.items():
-                if heading in catalog:
-                    catalog[heading]["dlcs"] = rows
-
-    rag_workbook = repo_root / "CinterForgePlugins" / "RAG" / "CinterForge RAGs.xlsx"
-    import csv
-    topic_rows: dict[str, dict[str, Any]] = {}
-    topics_csv = rag_workbook.with_name(rag_workbook.stem + " - RAG Topics.csv")
-    if topics_csv.is_file():
-        with topics_csv.open(encoding="utf-8-sig", newline="") as stream:
-            for row in csv.DictReader(stream):
-                topic_id = str(row.get("topic_id") or "").strip()
-                if topic_id:
-                    topic_rows[topic_id.lower()] = row
-    for csv_path in sorted(rag_workbook.parent.glob(rag_workbook.stem + " - *.csv")):
-        sheet = csv_path.stem[len(rag_workbook.stem) + 3:]
-        if sheet in {"README", "RAG Topics"}:
+    projects = builds_root(repo_root) / "InteractiveFiction/Projects"
+    catalog = {}
+    for project in sorted(projects.glob("STORY-*")):
+        if not project.is_dir():
             continue
-        row = topic_rows.get(sheet.lower(), {})
-        add(
-            sheet,
-            kind="rag-topic",
-            source=csv_path,
-            extra={
-                "sheet": sheet,
-                "topic_id": str(row.get("topic_id") or sheet).strip(),
-                "corpus_id": str(row.get("corpus_id") or "").strip(),
-                "template_id": str(row.get("template_id") or "").strip(),
-                "owning_pack_card_id": str(row.get("owning_pack_card_id") or "").strip(),
-            },
-        )
+        meta_path = project / "Project/metaproject.json"
+        meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.is_file() else {}
+        series = meta.get("project_type") == "Series"
+        source = project if series else project_game_root(project)
+        catalog[project.name] = {
+            "id": project.name, "kind": "interactive-fiction-story-pack",
+            "source": _display_path(repo_root, source), "story_id": project.name,
+            "title": meta.get("title") or project.name.removeprefix("STORY-").replace("-", " "),
+            "project_type": "Series" if series else "Story", "runtime_pack_required": not series,
+        }
     return catalog
 
 
+def _discovered_pack_specs(repo_root: Path) -> list[dict[str, Any]]:
+    root = builds_root(repo_root)
+    return discover_svg_products(root / "Templates/SVG", root / "InteractiveFiction/Projects")
+
+
 def _folder_owned_pack_cards(repo_root: Path, spec: dict[str, Any]) -> list[str] | None:
-    """Discover Pack children from canonical SVG card folders, never a registry.
-
-    The Pack SVG folder supplies the Pack identity (including its Steam DLC ID).
-    The card's immediate named folder supplies ownership.  Spreadsheet Cards
-    cells are legacy and are not consulted when a matching folder exists.
-    """
-    import re
-    import unicodedata
-
-    svg_root = builds_root(repo_root) / "Templates" / "SVG"
-    if not svg_root.is_dir():
-        return None
-
-    def tokens(value: str) -> tuple[str, ...]:
-        normalized = unicodedata.normalize("NFKD", value).casefold()
-        return tuple(re.findall(r"[a-z0-9]+", normalized))
-
-    def pack_label(folder: Path) -> tuple[str, ...]:
-        # FORGE-Creative-Suite-4921470 -> creative suite
-        parts = list(tokens(folder.name))
-        if parts and parts[-1].isdigit():
-            parts.pop()
-        if parts and parts[0] in {"forge", "collection", "cinter", "identifire", "brewery", "story"}:
-            parts.pop(0)
-        return tuple(parts)
-
-    steam_id = str(spec.get("steam_app_id") or "").strip()
-    candidates = []
-    for packs_dir in svg_root.glob("*/Packs (*)"):
-        for folder in packs_dir.iterdir():
-            if folder.is_dir() and (not steam_id or folder.name.endswith("-" + steam_id)):
-                candidates.append(folder)
-    if steam_id and not candidates:
-        return None
-    if len(candidates) > 1:
-        fail(f"Ambiguous authored Pack folder for DLC {steam_id}: {candidates}")
-    if not candidates:
-        return None
-    owner = candidates[0]
-    owner_tokens = pack_label(owner)
-    # Match the named card folder to the authored Pack folder, not filenames.
-    # A nested Experience/<name> folder uses the final named folder.
-    cards_dir = next(iter(owner.parent.parent.glob("Cards (*)")), None)
-    if cards_dir is None:
-        return None
-    matched: list[Path] = []
-    for card in cards_dir.rglob("*.svg"):
-        if not card.is_file() or card.name.startswith("._"):
-            continue
-        folder_tokens = tokens(card.parent.name)
-        # Folder name can include a category suffix, e.g. CraftMaster Skin.
-        belongs = (folder_tokens == owner_tokens or
-                   (owner_tokens and len(folder_tokens) > len(owner_tokens)
-                    and folder_tokens[:len(owner_tokens)] == owner_tokens))
-        if belongs:
-            matched.append(card)
-    if not matched:
-        return None
-    ids = [card.stem for card in sorted(matched, key=lambda p: p.as_posix().casefold())]
-    if len({name.casefold() for name in ids}) != len(ids):
-        fail(f"Duplicate SVG card identities in Pack folder {owner}: {ids}")
-    return ids
+    """Return exact folder-discovered membership without vendor-ID lookup."""
+    identity = spec.get("content_id") or spec.get("artifact_name")
+    for discovered in _discovered_pack_specs(repo_root):
+        if discovered["content_id"] == identity:
+            return list(discovered["cards"])
+    return None
 
 
 def _resolve_pack_card_references(
@@ -2871,15 +2351,20 @@ def _resolve_pack_card_references(
     relationships: list[dict[str, Any]] = []
     missing: list[str] = []
     seen: set[str] = set()
+    model_manifest = builds_root(repo_root) / "Intermediates/MODS/manifest.json"
+    model_cards = {}
+    if model_manifest.is_file():
+        for record in _safe_json_load(model_manifest).get("mods", []):
+            model_cards[record["template_id"]] = repo_root / record["card"]
     for name in explicit_names:
         key = str(name or "").strip()
         if not key or key in seen:
             continue
         seen.add(key)
-        card = by_stem.get(key)
-        if card is not None:
+        card = model_cards.get(key) if key.startswith("INSTALL-Mod-") else by_stem.get(key)
+        if card is not None and card.is_file():
             selected.append(card)
-            relationships.append({"id": key, "kind": "template-card", "card": _display_path(repo_root, card)})
+            relationships.append({"id": key, "kind": "model-installer" if key in model_cards else "template-card", "card": _display_path(repo_root, card)})
             continue
         relation = data_catalog.get(key)
         if relation is not None:
@@ -2996,26 +2481,11 @@ def _load_install_manifest(repo_root: Path, *, required: bool = False) -> tuple[
         if not owner:
             fail(f"Installer manifest {manifest_path} installers[{index}] is missing pack_artifact/pack_name")
         template_value = raw.get("template_id") or raw.get("template_path")
-        template_filename = Path(str(template_value or "")).name
-        if template_filename and not template_filename.lower().endswith(".psd"):
-            template_filename += ".psd"
-        template_path = _resolve_assistant_psd_by_filename(repo_root, template_filename) if template_filename else None
-        if template_path is None:
-            template_path = _repo_relative_path_from_workbook(repo_root, raw.get("template_path"))
-        if template_path is None:
-            fail(f"Installer manifest entry {owner} is missing template_id/template_path")
-        # INSTALL-Mod.install.json is relationship metadata for the entire product
-        # catalog. Update Artwork is intentionally selective, so merely loading
-        # the manifest must not require every historical installer PSD to still
-        # exist. Keep the declared path and defer the existence check until a
-        # selected Pack/MOD actually consumes that installer. This preserves
-        # fail-loud behavior for the item being rendered without allowing an
-        # unrelated stale installer row to block all artwork updates.
-        if template_path.suffix.lower() != ".psd":
-            fail(f"Installer manifest entry {owner} template_path must point to a PSD: {template_path}")
-        template_id = str(raw.get("template_id") or template_path.stem).strip()
-        if template_id != template_path.stem:
-            fail(f"Installer manifest entry {owner} template_id={template_id!r} does not match PSD stem {template_path.stem!r}")
+        template_id = _product_template_id(template_value)
+        if raw.get("template_path") and _product_template_id(raw["template_path"]) != template_id:
+            fail(f"Installer manifest entry {owner} template_id does not match template_path: {raw['template_path']}")
+        # The declaration remains an ID until a selected MOD/Pack consumes it.
+        template_path = Path(template_id + ".svg")
         required_cards = raw.get("required_cards") or []
         external_downloads = raw.get("external_downloads") or []
         if not isinstance(required_cards, list):
@@ -3031,8 +2501,6 @@ def _load_install_manifest(repo_root: Path, *, required: bool = False) -> tuple[
         if not cleaned["external_downloads"]:
             fail(f"Installer manifest entry {owner} external_downloads did not contain any names")
         out.append(cleaned)
-        if template_path.is_file():
-            watched.append(template_path)
     return out, watched
 
 
@@ -3188,23 +2656,13 @@ def generate_packs(
     require_rendered_pack_masters: bool = False,
     selected_card_stems: set[str] | None = None,
 ) -> dict[str, Any]:
-    """Assemble spreadsheet-backed Pack archives and Pack card JPEGs.
+    """Build loaded Pack masters and installable payload Cards from SVG.
 
-    Enabled rows from CinterForge Packs CSV inputs are the source of truth when the
-    workbook is present.  Generated master cards are grouped under
-    Builds/Intermediates/Packs/PackMasters/<Type> because they are setup/finalize
-    sources, not runtime-installed Pack content.  Each pack manifest records the child cards inside the pack,
-    including MOD/DLC and LoRA cards, for the right-side Properties inspector.
-
-    setup --generate-assets is the baseline-install authority for Packs: it
-    rebuilds Pack smart thumbnails, writes Pack archives, and stages DLC/Models
-    Pack payload cards so a clean app launch has the structures it needs.
-    app-finalize runs later from automation: it preserves both MOD faces and
-    Pack thumbnail faces rendered by the browser, then refreshes metadata and
-    stages payload cards from those rendered faces. Pack/MOD cards record which
-    template they need, but do not embed template bundles; automation resolves
-    the actual render source from Builds/Templates/Output/<template>.jpg.
+    The authored Pack folders and named Card categories define membership.
+    Build writes the install archive before rendering the Card with its actual
+    download size. Existing installed payload ownership is preserved.
     """
+    pack_specs = _discovered_pack_specs(repo_root)
     _load_cinter_build_helpers()
     # Pack generation consumes the build-time template cards from Builds/Templates.
     # Runtime DLC/PlugIns is derived later from installed/staged DLC/Models cards;
@@ -3219,29 +2677,20 @@ def generate_packs(
     packs_root.mkdir(parents=True, exist_ok=True)
     intermediates_root.mkdir(parents=True, exist_ok=True)
 
-    pack_spreadsheet = _find_pack_spreadsheet(repo_root)
-    pack_specs = _iter_pack_spreadsheet_specs(pack_spreadsheet, repo_root) if pack_spreadsheet else []
-    pack_dlc_mappings = _load_pack_dlc_mappings(pack_spreadsheet) if pack_spreadsheet else {}
-    installers, install_manifest_sources = _load_install_manifest(repo_root, required=False)
-    installer_index = _install_manifest_index(installers)
-    dlc_manifest = repo_root / "CinterForgeServer" / "cinter" / "build_cinterforge" / "dlc" / "cinterforge_dlcs.json"
-    dlc_spreadsheet = _find_dlc_spreadsheet(repo_root)
-    json_items = _iter_dlc_items(_safe_json_load(dlc_manifest)) if dlc_manifest.is_file() else []
-    spreadsheet_items = _iter_dlc_spreadsheet_items(dlc_spreadsheet) if dlc_spreadsheet else []
-    external_download_keys = _external_download_data_keys(json_items, spreadsheet_items)
-    if pack_spreadsheet:
-        log(f"Pack spreadsheet source found: {pack_spreadsheet}")
-    if installers:
-        log(f"Installer manifest source found: {_install_manifest_path(repo_root)} ({len(installers)} installers)")
-    if pack_spreadsheet and not pack_specs:
-        fail(f"Pack spreadsheet contained no enabled Pack rows: {pack_spreadsheet}")
+    unavailable_packs = [
+        {"content_id": spec["content_id"], "template_id": spec["template"],
+         "reason": spec["unavailable_reason"]}
+        for spec in pack_specs if spec["unavailable_reason"]
+    ]
+    for item in unavailable_packs:
+        log(f"Pack unavailable: {item['content_id']}: {item['reason']}")
+    pack_specs = [spec for spec in pack_specs if not spec["unavailable_reason"]]
     if not pack_specs:
-        fail("No enabled Pack spreadsheet rows found. CinterForge Packs CSV inputs with template_path is required for Pack generation.")
+        fail("No authored Packs with content are available")
 
     result: dict[str, Any] = {"zips": [], "cards": [], "payload_cards": [], "jsons": [], "manifest": "", "entries": []}
     if not template_root.is_dir():
-        log(f"Build-time template card folder not found; skipped pack thumbnail generation: {template_root}")
-        return result
+        fail(f"Required generated template Card folder missing: {template_root}")
 
     manifest_entries: list[dict[str, Any]] = []
     discovered_pack_ids: set[str] = set()
@@ -3249,14 +2698,13 @@ def generate_packs(
     written_cards: list[Path] = []
     written_payload_cards: list[Path] = []
     written_jsons: list[Path] = []
-    written_sidecar_dirs: list[Path] = []
     data_reference_catalog = _pack_data_reference_catalog(repo_root)
     relationship_sources = sorted({repo_root / str(entry["source"]) for entry in data_reference_catalog.values() if entry.get("source")})
-    source_mtime_paths = [p for p in [pack_spreadsheet] if p and p.is_file()] + install_manifest_sources + [p for p in relationship_sources if p.is_file()]
+    source_mtime_paths = [p for p in relationship_sources if p.is_file()]
 
-    for spec in pack_specs:
+    for pack_index, spec in enumerate(pack_specs, start=1):
         artifact_name = str(spec.get("artifact_name") or f"{spec['kind']}-{spec['name']}")
-        safe_name = cinterforge_safe_uci_identifier(artifact_name, 48).replace("_", "-") or "Pack"
+        safe_name = spec["content_id"]
         pack_path = intermediates_root / f"{safe_name}.zip"
         pack_json_path = intermediates_root / f"{safe_name}.json"
         pack_card_path = Path(spec.get("pack_card_path") or (packs_root / f"{safe_name}.jpg"))
@@ -3272,37 +2720,31 @@ def generate_packs(
         discovered_pack_ids.add(safe_name)
         if selected_card_stems is not None and pack_card_path.stem not in selected_card_stems:
             continue
-        pack_template_psd = _pack_template_psd_from_spec(repo_root, spec)
+        pack_template_svg = _pack_template_svg_from_spec(repo_root, spec)
 
         explicit = list(spec.get("cards") or [])
-        folder_cards = _folder_owned_pack_cards(repo_root, spec)
-        if folder_cards is not None:
-            explicit = folder_cards
-            spec["cards"] = explicit
-            spec["expand_variants"] = False
-            spec["required_count"] = len(explicit)
-            log(f"Pack folder ownership: {spec.get('name')} -> {len(explicit)} SVG cards")
-        bound_dlcs = _mapped_dlcs_for_pack(spec, pack_dlc_mappings)
-        installer_spec = _install_manifest_for_spec(spec, installer_index)
+        bound_dlcs = []
+        installer_spec = None
 
-        # An exact-Cards Pack does not consume template_path unless that Pack
-        # actually has installer/DLC content.  Story UI Packs deliberately carry
-        # a placeholder installer template_path for the separate downloadable
-        # story product; requiring that PSD while rendering the UI Pack makes an
-        # unrelated historical/missing installer placeholder block Update Assets.
-        # Wildcard Packs and installer/DLC Packs still validate their content PSD
-        # strictly and fail loudly when it is missing.
+        # Exact-Cards packs need no separate content template. Wildcard and
+        # installer/DLC packs must resolve their explicitly declared SVG.
         needs_content_template = bool(spec.get("expand_variants") or installer_spec or bound_dlcs)
-        content_template_psd = (
-            _pack_content_template_psd_from_spec(repo_root, spec)
-            if needs_content_template and spec.get("content_template_path")
-            else pack_template_psd
+        content_template_svg = (
+            _pack_content_template_svg_from_spec(repo_root, spec)
+            if needs_content_template
+            else pack_template_svg
         )
-        pack_template_name = _template_id_from_template_path(pack_template_psd)
-        content_template_name = _template_id_from_template_path(content_template_psd)
+        pack_template_name = _template_id_from_template_path(pack_template_svg)
+        content_template_name = _template_id_from_template_path(content_template_svg)
+        spec["pack_path"] = pack_template_svg.as_posix()
+        spec["pack_template_path"] = pack_template_svg.as_posix()
+        spec["template_path"] = pack_template_svg.as_posix()
+        if needs_content_template:
+            spec["content_template_path"] = content_template_svg.as_posix()
+            spec["content_template"] = content_template_name
 
         if spec.get("expand_variants"):
-            explicit = _expand_pack_variant_cards_from_template_path(template_root, content_template_psd)
+            explicit = _expand_pack_variant_cards_from_template_path(template_root, content_template_svg)
             spec["cards"] = explicit
         required_value = spec.get("required_count")
         required = int(required_value) if required_value is not None else len(explicit)
@@ -3326,7 +2768,6 @@ def generate_packs(
             if not (play_root / 'index.html').is_file():
                 fail(f"{story_id}: Update Assets requires a built Play/index.html: {play_root}")
             play_payloads.append((story_id, play_root))
-        _validate_installer_pack_contract(spec, installer_spec, explicit, external_download_keys)
 
         # Spreadsheet rows are product definitions. Missing or extra children stop
         # setup immediately instead of silently publishing incomplete Pack cards.
@@ -3337,8 +2778,6 @@ def generate_packs(
         if required == 0 and not (installer_spec and installer_spec.get("external_downloads")):
             fail(f"pack '{spec.get('name')}' has Count=0 but no installer manifest external_downloads; empty packs must be backed by INSTALL-Mod.install.json")
 
-        pack_base_image_path, pack_image_json = _template_sidecar_output(intermediates_root, safe_name)
-        written_sidecar_dirs.append(pack_image_json.parent)
         contents = [_pack_content_entry(repo_root, p) for p in cards]
         pack_title = str(spec.get("title") or spec.get("name") or artifact_name)
         pack_kind = _normalize_pack_type(spec.get("kind") or spec.get("raw_type"))
@@ -3348,13 +2787,15 @@ def generate_packs(
             "Title": pack_title,
             "schema": "cinterforge.pack.thumbnail.v1",
             "smart_thumbnail": True,
-            "payload_policy": "metadata_only_no_embedded_pack_payload",
-            "steam_app_id": str(spec.get("steam_app_id") or ""),
-            "steam_app_name": str(spec.get("steam_app_name") or ""),
+            "payload_policy": "reference_payload_card",
+            "content_id": spec["content_id"],
+            "legacy_steam_app_id": spec["legacy_steam_app_id"],
+            "steam_app_id": "",
+            "steam_app_name": "",
             "bound_dlcs": bound_dlcs,
             "installer": {
                 "template_id": installer_spec.get("template_id"),
-                "template_path": _display_path(repo_root, Path(str(installer_spec.get("template_path")))),
+                "template_path": _display_path(repo_root, content_template_svg),
                 "required_cards": list(installer_spec.get("required_cards") or []),
                 "external_downloads": list(installer_spec.get("external_downloads") or []),
                 "required": bool(installer_spec.get("required", True)),
@@ -3376,11 +2817,11 @@ def generate_packs(
             "built_in": bool(spec.get("builtin")),
             "pack_card_template": pack_template_name,
             "template_id": pack_template_name,
-            "template_path": _display_path(repo_root, pack_template_psd),
-            "pack_path": _display_path(repo_root, pack_template_psd),
-            "pack_template_path": _display_path(repo_root, pack_template_psd),
+            "template_path": _display_path(repo_root, pack_template_svg),
+            "pack_path": _display_path(repo_root, pack_template_svg),
+            "pack_template_path": _display_path(repo_root, pack_template_svg),
             "content_template": content_template_name,
-            "content_template_path": _display_path(repo_root, content_template_psd),
+            "content_template_path": _display_path(repo_root, content_template_svg),
             "template_card_ref": f"repo:Builds/Templates/Output/{pack_template_name}.jpg",
             "template_source_ref": f"repo:Builds/Templates/Output/{pack_template_name}.jpg",
             "template_card_path": _display_path(repo_root, builds_root(repo_root) / "Templates" / "Output" / f"{pack_template_name}.jpg"),
@@ -3389,7 +2830,7 @@ def generate_packs(
             "depends_on": list(spec.get("depends_on") or []),
             "aliases": spec.get("aliases", {}),
             "artifact_name": safe_name,
-            "source_spreadsheet": _display_path(repo_root, pack_spreadsheet) if pack_spreadsheet else "",
+            "source_directory": _display_path(repo_root, spec["source_directory"]),
             "source_sheet": str(spec.get("_sheet") or ""),
             "generated_at": datetime.now().isoformat(timespec="seconds"),
             "cards": [_display_path(repo_root, p) for p in cards],
@@ -3401,43 +2842,49 @@ def generate_packs(
             "missing_cards": missing_cards,
             "missing_count": max(0, required - len(card_references)),
         }
-        pack_manifest = _stable_generated_at_payload(pack_json_path, pack_manifest)
-        pack_json_changed = _write_if_changed(pack_json_path, json.dumps(pack_manifest, indent=2, ensure_ascii=False).encode("utf-8"))
+        # Preserve the identity of an existing loaded master across rebuilds.
+        # Numbering must not depend on the subset selected by dirty-target generation.
+        previous_manifest = _safe_json_load(pack_json_path) if pack_json_path.is_file() else {}
+        existing_uci = previous_manifest.get("uci")
+        if pack_card_path.is_file():
+            existing_metadata = _read_card_json(pack_card_path)
+            existing_uci = existing_metadata.get("uci") or existing_metadata.get("UCI") or existing_uci
+            if not existing_uci:
+                fail(f"Existing Pack master has no UCI: {pack_card_path}")
+        number_text = str(spec.get("number") or previous_manifest.get("Number") or pack_index)
+        if not existing_uci:
+            uci = UCI("")
+            uci.initialize_from_generated_card("CINTER", "PACK", datetime.now().strftime("%Y%m%d"), cinterforge_safe_uci_identifier(artifact_name, 8), number_text, "en")
+            existing_uci = uci.getCardUCIString()
+        pack_manifest.update({"uci": str(existing_uci), "card_type": "CINTER-PACK", "Number": number_text})
 
-        # Pack faces are rendered from SVG below. Do not render an additional
-        # PSD-derived preview: it is not a card payload and can become stale.
-        pack_render_image_path = pack_base_image_path
-        existing_pack_master_face = pack_card_path.is_file()
-        stale_pack_master_template = False
-        if existing_pack_master_face:
-            embedded_template_ids = _embedded_card_pack_template_ids(pack_card_path)
-            if embedded_template_ids and pack_template_name not in embedded_template_ids:
-                stale_pack_master_template = True
-                existing_pack_master_face = False
-                log(
-                    "existing PackMaster face uses a stale template; will rebuild from pack_path "
-                    f"instead of preserving wrong artwork target={_display_path(repo_root, pack_card_path)} "
-                    f"expected={pack_template_name} found={sorted(embedded_template_ids)}"
-                )
+        # Downstream size/depot fields are not inputs to pack.json inside the ZIP.
+        # Preserve the old timestamp only when all actual archive metadata agrees.
+        if previous_manifest and all(previous_manifest.get(key) == value for key, value in pack_manifest.items() if key != "generated_at"):
+            pack_manifest["generated_at"] = previous_manifest.get("generated_at") or pack_manifest["generated_at"]
 
-        # Pack and MOD faces embed their own SVG. Template-card references in
-        # metadata remain identity/lookup hints, not substitutes for the payload.
-        pack_template_card_path = builds_root(repo_root) / "Templates" / "Output" / f"{pack_template_name}.jpg"
+        pack_svg = pack_template_svg
+        pack_template_card_path = build_templates_root(repo_root) / f"{pack_template_name}.jpg"
+        if write_pack_archives:
+            pack_zip_changed = _write_pack_zip_if_changed(
+                pack_path,
+                pack_manifest,
+                cards,
+                template_card=pack_template_card_path,
+                play_payloads=play_payloads,
+                template_svg=pack_svg,
+            )
+            log(f"{'wrote' if pack_zip_changed else 'unchanged'} pack intermediate {pack_path.name}")
+        else:
+            pack_zip_changed = False
+            log(f"Pack archive writing explicitly disabled for {pack_path.name}")
+        _validate_pack_payload_archive(pack_path, pack_svg, cards)
+        pack_download_size = _apply_download_size_aliases(pack_manifest, "", size_bytes=pack_path.stat().st_size)
 
-        # Rebuild the SVG face whenever its source or included card data changes.
-        pack_card_sources = [pack_json_path, pack_image_json, pack_template_psd, pack_template_psd.with_suffix(".svg"), content_template_psd] + cards + source_mtime_paths
-        template_changed = pack_template_psd.is_file() and pack_card_path.is_file() and _safe_mtime(str(pack_template_psd)) > _safe_mtime(str(pack_card_path))
-        thumbnail_inputs_changed = (not pack_card_path.is_file()) or (not _is_newer_than_any(pack_card_path, pack_card_sources))
-
-        # The build owns the rendered face. Re-render when source, metadata, or
-        # packaged assets change, even if a previous master already exists.
-        needs_pack_card = thumbnail_inputs_changed or template_changed or force_reembed
-        needs_reembed = needs_pack_card
-
-        now = datetime.now()
-        uci = UCI("")
-        number_text = str(spec.get("number") or len(written_cards) + 1)
-        uci.initialize_from_generated_card("CINTER", "PACK", now.strftime("%Y%m%d"), cinterforge_safe_uci_identifier(artifact_name, 8), number_text, "en")
+        # The Card depends on the actual finished archive, never the other way round.
+        pack_card_sources = [pack_svg, content_template_svg, pack_template_card_path, pack_path] + cards + source_mtime_paths
+        needs_pack_card = (pack_zip_changed or force_reembed or
+                           not _is_newer_than_any(pack_card_path, pack_card_sources))
         pack_payload = dict(pack_manifest)
         payload_card_path = _pack_payload_card_path(repo_root, spec, safe_name)
         payload_card_ref = _display_path(repo_root, payload_card_path)
@@ -3452,14 +2899,14 @@ def generate_packs(
             "payload_card_path": payload_card_ref,
             "pack_models_folder": _display_path(repo_root, payload_card_path.parent.parent),
             "models_folder": _display_path(repo_root, payload_card_path.parent.parent),
-            "uci": uci.getCardUCIString(),
+            "uci": str(existing_uci),
             "card_type": "CINTER-PACK",
             "template_id": pack_template_name,
-            "template_path": _display_path(repo_root, pack_template_psd),
-            "pack_path": _display_path(repo_root, pack_template_psd),
-            "pack_template_path": _display_path(repo_root, pack_template_psd),
+            "template_path": _display_path(repo_root, pack_template_svg),
+            "pack_path": _display_path(repo_root, pack_template_svg),
+            "pack_template_path": _display_path(repo_root, pack_template_svg),
             "content_template": content_template_name,
-            "content_template_path": _display_path(repo_root, content_template_psd),
+            "content_template_path": _display_path(repo_root, content_template_svg),
             "template_card_ref": f"repo:Builds/Templates/Output/{pack_template_name}.jpg",
             "template_source_ref": f"repo:Builds/Templates/Output/{pack_template_name}.jpg",
             "template_card_path": _display_path(repo_root, pack_template_card_path),
@@ -3475,66 +2922,15 @@ def generate_packs(
         })
 
         if needs_pack_card:
-            svg_path = _render_product_svg(pack_template_psd, pack_image_json, pack_card_path)
+            svg_path = _render_product_svg(pack_svg, pack_card_path, pack_payload)
             _embed_product_svg(pack_card_path, svg_path, pack_payload)
             log(f"rendered SVG Pack master {pack_card_path.name} template={pack_template_name}")
 
-        # Build the install archive only after rendering the current Pack face.
-        # Otherwise it can contain a stale face from the preceding build.
-        pack_zip_sources = (
-            [pack_json_path, pack_image_json, pack_template_psd, content_template_psd,
-             pack_card_path, pack_template_card_path]
-            + cards + source_mtime_paths
-            + [path for _, play_root in play_payloads for path in play_root.rglob("*") if path.is_file()]
-        )
-        pack_inputs_current = _is_newer_than_any(pack_path, pack_zip_sources)
-        if not write_pack_archives:
-            log(f"pack archive writing disabled by caller; skipped {pack_path.name}")
-        elif not pack_inputs_current or needs_pack_card:
-            pack_zip_changed = _write_pack_zip_if_changed(
-                pack_path,
-                pack_manifest,
-                cards,
-                pack_image_json,
-                pack_card_path,
-                pack_template_card_path,
-                play_payloads=play_payloads,
-                template_svg=svg_path if needs_pack_card else (
-                    pack_template_psd.with_suffix(".svg")
-                    if pack_template_psd.with_suffix(".svg").is_file()
-                    else pack_image_json.with_suffix(".svg")
-                ),
-            )
-            log(f"{'wrote' if pack_zip_changed else 'unchanged'} pack intermediate {pack_path.name}")
-        else:
-            log(f"unchanged pack intermediate {pack_path.name}")
-
-        if write_pack_archives:
-            current_svg = (
-                pack_template_psd.with_suffix(".svg")
-                if pack_template_psd.with_suffix(".svg").is_file()
-                else pack_image_json.with_suffix(".svg")
-            )
-            _validate_pack_payload_archive(pack_path, current_svg, cards)
-
-        pack_size_bytes = pack_path.stat().st_size if pack_path.is_file() else 0
-        pack_download_size = _apply_download_size_aliases(pack_manifest, "", size_bytes=pack_size_bytes)
-        pack_json_size_changed = _write_if_changed(
-            pack_json_path,
-            json.dumps(pack_manifest, indent=2, ensure_ascii=False).encode("utf-8"),
-        )
-        pack_json_changed = pack_json_changed or pack_json_size_changed
-
-        # Preserve the SVG payload attached to the Pack master.  The install
-        # archive writer strips the appended bytes only from its Preview entry;
-        # stripping the source here would destroy the editable SVG on every run.
-
         staged_payload_cards: list[Path] = []
         if stage_payload_cards:
-            payload_source_card = pack_card_path if pack_card_path.is_file() else pack_base_image_path
             staged_payload_card = _write_pack_payload_card(
                 repo_root=repo_root,
-                source_card_image=payload_source_card,
+                source_card_image=pack_card_path,
                 pack_path=pack_path,
                 pack_manifest=pack_manifest,
                 spec=spec,
@@ -3553,8 +2949,7 @@ def generate_packs(
             pack_manifest["payload_cards"] = []
             pack_manifest["pack_models_folder"] = _display_path(repo_root, build_models_root(repo_root) / _pack_models_folder_name(spec))
             log(f"Pack DLC payload staging disabled by caller for {safe_name}")
-        pack_json_payload_changed = _write_if_changed(pack_json_path, json.dumps(pack_manifest, indent=2, ensure_ascii=False).encode("utf-8"))
-        pack_json_changed = pack_json_changed or pack_json_payload_changed
+        _write_if_changed(pack_json_path, json.dumps(pack_manifest, indent=2, ensure_ascii=False).encode("utf-8"))
 
         written_zips.append(pack_path)
         written_cards.append(pack_card_path)
@@ -3566,12 +2961,16 @@ def generate_packs(
         previous_manifest = _safe_json_load(manifest_path)
         previous_entries = previous_manifest.get("packs") if isinstance(previous_manifest, dict) and isinstance(previous_manifest.get("packs"), list) else []
         manifest_entries = _merge_discovered_pack_entries(previous_entries, manifest_entries, discovered_pack_ids)
+    if {entry.get("content_id") for entry in manifest_entries} != discovered_pack_ids:
+        fail("Pack selection did not produce all current content IDs; run a complete Plugins Build")
     packs_manifest_payload = _stable_generated_at_payload(manifest_path, {
         "generated_at": datetime.now().isoformat(timespec="seconds"),
         "count": len(manifest_entries),
         "cards_folder": _display_path(repo_root, packs_root),
         "intermediates_folder": _display_path(repo_root, intermediates_root),
-        "source_spreadsheet": _display_path(repo_root, pack_spreadsheet) if pack_spreadsheet else "",
+        "source_directory": "Builds/Templates/SVG",
+        "discovered_count": len(pack_specs) + len(unavailable_packs),
+        "unavailable_packs": unavailable_packs,
         "sections": sorted({str(entry.get("pack_section") or entry.get("pack_kind") or "Pack") for entry in manifest_entries}),
         "packs": manifest_entries,
     })
@@ -3582,7 +2981,8 @@ def generate_packs(
     pack_dlc_payload = _stable_generated_at_payload(pack_dlc_manifest_path, {
         "schema": "cinterforge.pack_dlc_manifest.v1",
         "generated_at": datetime.now().isoformat(timespec="seconds"),
-        "source_spreadsheet": _display_path(repo_root, pack_spreadsheet) if pack_spreadsheet else "",
+        "source_directory": "Builds/Templates/SVG",
+        "unavailable_packs": unavailable_packs,
         "build_roots": {
             "models": "Builds/Models",
             "pack_masters": "Builds/Intermediates/Packs/PackMasters",
@@ -3600,6 +3000,7 @@ def generate_packs(
         },
         "packs": [
             {
+                "content_id": entry["content_id"],
                 "pack_name": entry.get("pack_name"),
                 "pack_title": entry.get("pack_title"),
                 "steam_app_id": entry.get("steam_app_id"),
@@ -3630,13 +3031,12 @@ def generate_packs(
     # New Pack masters live under Builds/Intermediates/Packs/PackMasters.  Leave
     # user/runtime PlugIns content alone, but prune old generated masters from
     # the legacy Builds/SteamPipe/Packs tree once the replacement masters exist.
-    if selected_card_stems is None and legacy_packs_root.exists():
-        _prune_generated_files(legacy_packs_root, [], (".jpg", ".zip"))
+    # Stage owns the final flat Pack directory and reconciles its inventory.
     keep_intermediates = written_zips + written_jsons + [manifest_path]
     if selected_card_stems is None:
         _prune_generated_files(intermediates_root, keep_intermediates, (".zip", ".json"))
         _remove_shared_layers_folder(intermediates_root, "Pack")
-        _prune_generated_sidecar_folders(intermediates_root, written_sidecar_dirs, "Pack")
+        _prune_generated_sidecar_folders(intermediates_root, [], "Pack")
     log(f"Pack cards ready: {len(written_cards)}")
 
     result["zips"] = written_zips
@@ -3710,7 +3110,7 @@ def _iter_dlc_items(dlc_json: dict[str, Any]) -> list[dict[str, Any]]:
 
 def _find_dlc_spreadsheet(repo_root: Path) -> Path | None:
     """Return the authored DLC CSV family identifier when installed."""
-    family = Path("CinterForge DLCs")
+    family = repo_root / "CinterForgeServer" / "cf" / "build_cinterforge" / "input" / "CinterForge DLCs"
     return family if family_exists(family) else None
 
 def _spreadsheet_cell(row: dict[str, Any], *names: str) -> Any:
@@ -3820,7 +3220,7 @@ def _iter_dlc_spreadsheet_items(path: Path) -> list[dict[str, Any]]:
                 # Preserve explicit MOD-card template assignments from the source
                 # workbook.  These were previously discarded here, which made a
                 # correctly configured external tool row (such as Bonjour) look
-                # unassigned later in _mod_template_psds_for_item().
+                # unassigned later in _mod_template_svgs_for_item().
                 "template_id": _spreadsheet_row_value(
                     row,
                     "Template ID", "Template", "Installer Template ID", "MOD Template ID",
@@ -3923,7 +3323,7 @@ def _build_mod_template_assignment_index(repo_root: Path, pack_spreadsheet: Path
         bound = _mapped_dlcs_for_pack(spec, mappings) if mappings else []
         if not bound:
             continue
-        template_path = _pack_content_template_psd_from_spec(repo_root, spec)
+        template_path = _pack_content_template_svg_from_spec(repo_root, spec)
         owner = str(spec.get("name") or spec.get("title") or template_path.name)
         for value in (spec.get("name"), spec.get("title"), spec.get("steam_app_name"), spec.get("artifact_name")):
             _add_mod_assignment_key(index, _pack_mapping_key(value), template_path, owner)
@@ -3974,7 +3374,7 @@ def _mod_template_assignment_keys(item: dict[str, Any]) -> list[str]:
     return out
 
 
-def _mod_template_psds_for_item(repo_root: Path, item: dict[str, Any], assignment_index: dict[str, list[Path]]) -> list[Path]:
+def _mod_template_svgs_for_item(repo_root: Path, item: dict[str, Any], assignment_index: dict[str, list[Path]]) -> list[Path]:
     """Resolve all MOD card templates from explicit data assignments only."""
     # A DLC/tool row may directly name its installer template.  Honor that
     # authoritative workbook value before consulting Pack mappings or the
@@ -3982,23 +3382,7 @@ def _mod_template_psds_for_item(repo_root: Path, item: dict[str, Any], assignmen
     # these columns; otherwise valid rows are silently classified as unmapped.
     explicit_template = str(item.get("template_path") or item.get("template_id") or "").strip()
     if explicit_template:
-        template_filename = Path(explicit_template).name
-        if template_filename and not template_filename.lower().endswith(".psd"):
-            template_filename += ".psd"
-        resolved = _resolve_assistant_psd_by_filename(repo_root, template_filename) if template_filename else None
-        if resolved is None and item.get("template_path"):
-            resolved = _repo_relative_path_from_workbook(repo_root, item.get("template_path"))
-        if resolved is None or not resolved.is_file():
-            fail(
-                "DLC/MOD row has an explicit template assignment that could not be resolved: "
-                f"item={item.get('name') or item.get('id')} template={explicit_template!r}"
-            )
-        if resolved.suffix.lower() != ".psd":
-            fail(
-                "DLC/MOD row template assignment must point to a PSD: "
-                f"item={item.get('name') or item.get('id')} template={resolved}"
-            )
-        return [resolved]
+        return [_canonical_product_svg(repo_root, _product_template_id(explicit_template))]
 
     keys = _mod_template_assignment_keys(item)
     hits: list[Path] = []
@@ -4012,7 +3396,7 @@ def _mod_template_psds_for_item(repo_root: Path, item: dict[str, Any], assignmen
         if key in assignment_index:
             _add_hits(assignment_index[key])
     if hits:
-        return hits
+        return list(dict.fromkeys(_canonical_product_svg(repo_root, _product_template_id(path)) for path in hits))
 
     # Allow containment only between normalized data values. This is matching
     # spreadsheet names such as "Imaging - Depth, Uprez, Rembg" to a DLC sheet
@@ -4023,7 +3407,7 @@ def _mod_template_psds_for_item(repo_root: Path, item: dict[str, Any], assignmen
         for assigned_key, template_paths in assignment_index.items():
             if key and assigned_key and (key in assigned_key or assigned_key in key):
                 _add_hits(template_paths)
-    return hits
+    return list(dict.fromkeys(_canonical_product_svg(repo_root, _product_template_id(path)) for path in hits))
 
 
 def _merge_dlc_items(json_items: list[dict[str, Any]], spreadsheet_items: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -4045,6 +3429,58 @@ def _merge_dlc_items(json_items: list[dict[str, Any]], spreadsheet_items: list[d
     return [v for _k, v in sorted(merged.items(), key=lambda kv: str(kv[1].get("name", kv[0])).lower())]
 
 
+def _discovered_model_mods(repo_root: Path) -> tuple[list[tuple[dict[str, Any], Path]], Path]:
+    """Bind authored model installer SVGs to the real model download catalog.
+
+    The model ID is canonical. Repository names and quantization suffixes
+    are used only to associate the existing SVG face with that catalog row.
+    A BuiltIn-only model may intentionally have no separate installer face.
+    """
+    catalog = repo_root / "CinterForgePlugins/pipeline/build/models/input/HuggingFace.csv"
+    with catalog.open(encoding="utf-8-sig", newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    if not rows or len({row["ID"] for row in rows}) != len(rows):
+        fail(f"Empty or duplicate model catalog: {catalog}")
+    faces = sorted((path for path in (builds_root(repo_root) / "Templates/SVG").rglob("INSTALL-Mod-*.svg")
+                    if path.is_file() and not any(part.startswith(".") or part == "__MACOSX" for part in path.parts)),
+                   key=lambda path: path.stem.casefold())
+    def normalized(value: str) -> str:
+        return re.sub(r"[^a-z0-9]", "", value.casefold())
+
+    assignments = []
+    used_ids = set()
+    for face in faces:
+        identity = normalized(face.stem.removeprefix("INSTALL-Mod-"))
+        matching = [row for row in rows if normalized(row["ID"]) in identity]
+        # The Depth catalog ID includes '-small', while its SVG includes the
+        # full Hugging Face repo name. The same normalization covers both.
+        if len(matching) != 1:
+            fail(f"Model installer face must match exactly one catalog ID: {face}; found {[row['ID'] for row in matching]}")
+        row = matching[0]
+        if row["ID"] in used_ids:
+            fail(f"Duplicate model installer face for {row['ID']}: {face}")
+        used_ids.add(row["ID"])
+        item = {
+            "id": row["ID"], "content_id": f"MOD-{row['ID']}",
+            "name": row["Name"], "description": row["Description"],
+            "enriched_description": row["Description"], "category": row["Category"],
+            "file_name": row["File Name"], "size": row["Size"],
+            "repo": row["HuggingFace Repo"], "model_card": row["HuggingFace Model Card"],
+            "download_url": row["HuggingFace Download URL"] or row["Original Download URL"],
+            "download_mode": row["Download Mode"], "license": row["License"],
+            "license_uri": row["License URI"], "revision": row["Revision"],
+            "template_id": face.stem, "model_catalog_id": row["ID"],
+            "source_catalog": _display_path(repo_root, catalog),
+        }
+        assignments.append((item, face))
+    if not assignments:
+        fail(f"No authored model installer SVGs found for {catalog}")
+    for row in rows:
+        if row["ID"] not in used_ids:
+            log(f"Model catalog entry has no standalone installer SVG: {row['ID']}")
+    return assignments, catalog
+
+
 def generate_mod_cards(
     repo_root: Path,
     preserve_rendered_mods: bool = False,
@@ -4053,113 +3489,38 @@ def generate_mod_cards(
     require_rendered_mod_masters: bool = False,
     selected_card_stems: set[str] | None = None,
 ) -> dict[str, Any]:
-    """Generate MOD install cards and MODS intermediate metadata.
-
-    MOD master cards live in Builds/Intermediates/Packs/MODMasters as JPEG cards named from the
-    user-visible MOD name.  The DLC/model JSON that drives each card is written
-    to Builds/Intermediates/MODS for inspection, along with a manifest.json.
-
-    In setup/default modes, existing rendered JPEGs are preserved so a local
-    asset-prime pass cannot destroy artwork created by a previous automation
-    run. In app-finalize, the browser has already rendered/replaced these JPEGs;
-    preserve_rendered_mods keeps generate_build_assets from copying the PSD base
-    face back over that artwork while force_reembed refreshes payload metadata.
-    """
+    """Build MOD masters from explicit catalog SVG assignments and metadata."""
+    assigned_items, catalog_path = _discovered_model_mods(repo_root)
     _load_cinter_build_helpers()
-    dlc_manifest = repo_root / "CinterForgeServer" / "cinter" / "build_cinterforge" / "dlc" / "cinterforge_dlcs.json"
-    if not dlc_manifest.exists():
-        dlc_manifest = SCRIPT_DIR / "dlc" / "cinterforge_dlcs.json"
-    dlc_spreadsheet = _find_dlc_spreadsheet(repo_root)
     mods_root = build_mods_root(repo_root)
     _remove_legacy_dlc_intermediate_root(repo_root, "MODSIntermediates")
     intermediates_root = build_mods_intermediates_root(repo_root)
-
-    json_items: list[dict[str, Any]] = []
-    if dlc_manifest.is_file():
-        try:
-            json_items = _iter_dlc_items(_safe_json_load(dlc_manifest))
-        except Exception as exc:
-            log(f"WARNING: DLC JSON manifest could not be read; continuing with spreadsheet if present. Detail: {exc}")
-    else:
-        log(f"DLC JSON manifest not found; continuing with spreadsheet if present: {dlc_manifest}")
-    spreadsheet_items = _iter_dlc_spreadsheet_items(dlc_spreadsheet) if dlc_spreadsheet else []
-    if dlc_spreadsheet:
-        log(f"DLC spreadsheet source found: {dlc_spreadsheet}")
-    items = _merge_dlc_items(json_items, spreadsheet_items)
-    if dlc_spreadsheet and json_items:
-        log("MODS card generation restricted to enabled spreadsheet-backed DLC rows; stale JSON-only entries are ignored.")
-
     result: dict[str, Any] = {"cards": [], "jsons": [], "manifest": ""}
-    if not dlc_spreadsheet:
-        log("No DLC spreadsheet found; skipped MODS card generation because MOD/DLC cards must be spreadsheet-backed.")
-        _prune_generated_files(mods_root, [], (".jpg",))
-        _prune_generated_files(intermediates_root, [], (".jpg", ".json"))
-        return result
-    if not items:
-        log("No enabled spreadsheet-backed DLC/mod entries found; skipped MODS card generation.")
-        _prune_generated_files(mods_root, [], (".jpg",))
-        _prune_generated_files(intermediates_root, [], (".jpg", ".json"))
-        return result
-
-    pack_spreadsheet = _find_pack_spreadsheet(repo_root)
-    assignment_index = _build_mod_template_assignment_index(repo_root, pack_spreadsheet)
-    assigned_items: list[tuple[dict[str, Any], Path]] = []
-    skipped_items: list[str] = []
-    for item in items:
-        psds = _mod_template_psds_for_item(repo_root, item, assignment_index)
-        if not psds:
-            skipped_items.append(str(item.get("name") or item.get("id") or "unnamed"))
-            continue
-        for psd in psds:
-            assigned_item = dict(item)
-            if len(psds) > 1:
-                assigned_item["_mod_template_variant_count"] = len(psds)
-                assigned_item["_mod_template_output_suffix"] = _template_id_from_template_path(psd)
-            assigned_items.append((assigned_item, psd))
-    if skipped_items:
-        log(f"MODS card generation skipped {len(skipped_items)} external download row(s) with no Pack DLC Mappings/template_path assignment: {', '.join(skipped_items)}")
-    if not assigned_items:
-        log("No external download rows are assigned to MOD cards by Pack DLC Mappings; skipped MODS card generation.")
-        _prune_generated_files(mods_root, [], (".jpg",))
-        _prune_generated_files(intermediates_root, [], (".jpg", ".json"))
-        return result
 
     template_assets: dict[str, dict[str, Path]] = {}
     intermediates_root.mkdir(parents=True, exist_ok=True)
 
-    def _prepare_mod_template_assets(psd: Path) -> dict[str, Path]:
-        if not psd.is_file():
-            fail(f"MOD template_path does not exist: {psd}")
-        template_id = _template_id_from_template_path(psd)
-        log(f"MOD template PSD resolved from Pack data: {template_id} -> {psd}")
+    def _prepare_mod_template_assets(svg: Path) -> dict[str, Path]:
+        template_id = _template_id_from_template_path(svg)
+        log(f"MOD template SVG resolved from Pack data: {template_id} -> {svg}")
+        template_card = build_templates_root(repo_root) / f"{template_id}.jpg"
+        if not template_card.is_file():
+            fail(f"Required generated MOD template card is missing: {template_card}")
+        return {"svg": svg, "template_card": template_card}
 
-        base_image, base_json = _template_sidecar_output(intermediates_root, template_id)
-        _render_psd_flat_image(psd, base_image, base_json)
-
-        # MOD/DLC product cards are template-backed cards, but the card payload
-        # should not contain a private copy of the template bundle. Keep one
-        # authoritative generated template card in Builds/Templates and record
-        # its ref in metadata so automation can fetch it on demand.
-        template_card_path = builds_root(repo_root) / "Templates" / "Output" / f"{template_id}.jpg"
-
-        return {"template_id": template_id, "psd": psd, "base_image": base_image, "base_json": base_json, "template_card": template_card_path}
-
-    for _item, psd in assigned_items:
-        template_id = _template_id_from_template_path(psd)
+    for _item, svg in assigned_items:
+        template_id = _template_id_from_template_path(svg)
         if template_id not in template_assets:
-            template_assets[template_id] = _prepare_mod_template_assets(psd)
+            template_assets[template_id] = _prepare_mod_template_assets(svg)
 
-    source_mtime_paths = [p for p in (dlc_manifest, dlc_spreadsheet) if p and p.is_file()]
-    for assets in template_assets.values():
-        source_mtime_paths.extend([assets["psd"], assets["base_image"], assets["template_card"]])
-    source_mtime_paths = [p for p in source_mtime_paths if p and p.is_file()]
+    source_mtime_paths = [catalog_path]
     mods_root.mkdir(parents=True, exist_ok=True)
     written_cards: list[Path] = []
     written_jsons: list[Path] = []
     manifest_entries: list[dict[str, Any]] = []
     used_card_names: set[str] = set()
 
-    for index, (item, item_template_psd) in enumerate(assigned_items, start=1):
+    for index, (item, item_template_svg) in enumerate(assigned_items, start=1):
         display_name = str(item.get("name") or item.get("id") or f"MOD {index}").strip()
         template_output_suffix = str(item.get("_mod_template_output_suffix") or "").strip()
         item_id = str(item.get("id") or display_name).strip()
@@ -4180,12 +3541,12 @@ def generate_mod_cards(
             uci = UCI("")
             uci.initialize_from_generated_card("CINTER", "MODS", now.strftime("%Y%m%d"), cinterforge_safe_uci_identifier(item_id, 8), str(index), "en")
             uci_string = uci.getCardUCIString()
-        template_id = _template_id_from_template_path(item_template_psd)
+        template_id = _template_id_from_template_path(item_template_svg)
         assets = template_assets.get(template_id)
         if not assets:
             fail(f"MOD template assets were not prepared for {template_id}")
         clean_item["template_id"] = template_id
-        clean_item["template_path"] = _display_path(repo_root, item_template_psd)
+        clean_item["template_path"] = _display_path(repo_root, item_template_svg)
         clean_item["template_card_ref"] = f"repo:Builds/Templates/Output/{template_id}.jpg"
         clean_item["template_source_ref"] = f"repo:Builds/Templates/Output/{template_id}.jpg"
         clean_item["template_card_path"] = _display_path(repo_root, assets["template_card"])
@@ -4201,17 +3562,19 @@ def generate_mod_cards(
             "template_card_path": _display_path(repo_root, assets["template_card"]),
             "name": display_name,
             "id": item_id,
+            "content_id": clean_item["content_id"],
             "dlc_params": clean_item,
             "mod": clean_item,
         }
         if mod_download_size:
             _apply_download_size_aliases(payload, mod_download_size)
         json_changed = _write_if_changed(json_path, json.dumps(payload, indent=2, ensure_ascii=False).encode("utf-8"))
-        item_source_paths = [p for p in source_mtime_paths + [assets["psd"], assets["psd"].with_suffix(".svg"), assets["base_image"], assets["template_card"]] if p and p.is_file()]
+        mod_svg = assets["svg"]
+        item_source_paths = [p for p in source_mtime_paths + [mod_svg, assets["template_card"]] if p and p.is_file()]
         needs_write = json_changed or not card_path.exists() or any(_safe_mtime(str(src)) > _safe_mtime(str(card_path)) for src in item_source_paths)
         # Python SVG rendering owns the MOD face in every build mode.
         if needs_write or force_reembed:
-            svg_path = _render_product_svg(item_template_psd, assets["base_json"], card_path)
+            svg_path = _render_product_svg(mod_svg, card_path, payload)
             _embed_product_svg(card_path, svg_path, payload)
             log(f"rendered SVG MOD master {card_path.name} template={template_id}")
         written_cards.append(card_path)
@@ -4219,6 +3582,7 @@ def generate_mod_cards(
         manifest_entries.append({
             "name": display_name,
             "id": item_id,
+            "content_id": clean_item["content_id"],
             "template_id": template_id,
             "template_family": clean_item.get("template_family", ""),
             "template_card_ref": f"repo:Builds/Templates/Output/{template_id}.jpg",
@@ -4240,12 +3604,11 @@ def generate_mod_cards(
     mods_manifest_payload = _stable_generated_at_payload(manifest_path, {
         "generated_at": datetime.now().isoformat(timespec="seconds"),
         "count": len(manifest_entries),
-        "templates": {tid: _display_path(repo_root, assets["psd"]) for tid, assets in sorted(template_assets.items())},
+        "templates": {tid: _display_path(repo_root, assets["svg"]) for tid, assets in sorted(template_assets.items())},
         "cards_folder": _display_path(repo_root, mods_root),
         "intermediates_folder": _display_path(repo_root, intermediates_root),
         "sources": {
-            "json_manifest": _display_path(repo_root, dlc_manifest) if dlc_manifest.is_file() else None,
-            "spreadsheet": _display_path(repo_root, dlc_spreadsheet) if dlc_spreadsheet else None,
+            "model_catalog": _display_path(repo_root, catalog_path),
         },
         "mods": manifest_entries,
     })
@@ -4253,15 +3616,10 @@ def generate_mod_cards(
 
     if selected_card_stems is None:
         _prune_generated_files(mods_root, written_cards, (".jpg",))
-    generated_template_files: list[Path] = []
-    generated_sidecar_dirs: list[Path] = []
-    for assets in template_assets.values():
-        generated_template_files.extend([assets["base_image"], assets["base_json"]])
-        generated_sidecar_dirs.append(Path(assets["base_json"]).parent)
     if selected_card_stems is None:
         _prune_generated_files(intermediates_root, written_jsons + [manifest_path], (".jpg", ".json", ".zip"))
         _remove_shared_layers_folder(intermediates_root, "MOD")
-        _prune_generated_sidecar_folders(intermediates_root, generated_sidecar_dirs, "MOD")
+        _prune_generated_sidecar_folders(intermediates_root, [], "MOD")
     log(f"MODS cards ready: {len(written_cards)}")
     result["cards"] = written_cards
     result["jsons"] = written_jsons
@@ -4501,7 +3859,10 @@ def validate_canonical_svg_templates(repo_root: Path) -> Path:
         fail(f"Canonical SVG template root missing: {svg_root}")
     sources: dict[str, Path] = {}
     for source in sorted(svg_root.rglob("*.svg")):
-        if source.name.startswith("._") or not source.is_file():
+        if not source.is_file() or any(
+            part.startswith(".") or part == "__MACOSX"
+            for part in source.relative_to(svg_root).parts
+        ):
             continue
         key = source.stem.casefold()
         if key in sources:
@@ -4563,61 +3924,35 @@ def update_external_dlc_downloads(repo_root: Path) -> None:
         fail(f"external DLC/model update failed with exit code {completed.returncode}")
 
 def _template_requirement_report(repo_root: Path) -> dict[str, Any]:
-    """Inventory build inputs from the current data files, not hard-coded lists."""
-    psds = _all_source_psds(repo_root)
-    source_root = repo_root / "CinterForgePlugins" / "Templates"
-    pack_spreadsheet = _find_pack_spreadsheet(repo_root)
-    pack_specs = _iter_pack_spreadsheet_specs(pack_spreadsheet, repo_root) if pack_spreadsheet else []
-    exact_results: list[dict[str, Any]] = []
-    missing_psds: list[str] = []
-    template_root = build_templates_root(repo_root)
+    """Inventory canonical SVG inputs and explicit Pack references."""
+    source_root = builds_root(repo_root) / "Templates" / "SVG"
+    svgs: dict[str, list[Path]] = {}
+    for path in source_root.rglob("*.svg"):
+        if path.is_file() and not any(part.startswith(".") or part == "__MACOSX" for part in path.relative_to(source_root).parts):
+            svgs.setdefault(path.stem.upper(), []).append(path)
+    pack_specs = _discovered_pack_specs(repo_root)
+    exact_results = []
+    missing_svgs = []
     for spec in pack_specs:
-        template_path = Path(str(spec.get("template_path") or ""))
-        entries: list[dict[str, Any]] = []
-        found = template_path.is_file()
-        if not found:
-            missing_psds.append(str(template_path))
-        entries.append({"name": template_path.stem, "found": found, "paths": [_display_path(repo_root, template_path)] if found else [str(template_path)]})
-        if spec.get("expand_variants") and found:
-            for stem in _expand_pack_variant_cards_from_template_path(template_root, template_path) if template_root.is_dir() else []:
-                psd_paths = psds.get(stem.upper(), [])
-                if not psd_paths:
-                    missing_psds.append(f"{stem}.psd")
-                entries.append({"name": stem, "found": bool(psd_paths), "paths": [_display_path(repo_root, p) for p in psd_paths]})
-        for card in spec.get("cards") or []:
-            psd_paths = psds.get(str(card).upper(), [])
-            entries.append({"name": str(card), "found": bool(psd_paths), "paths": [_display_path(repo_root, p) for p in psd_paths]})
-        exact_results.append({"group": str(spec.get("name") or spec.get("title") or spec.get("artifact_name")), "templates": entries, "aliases": {}})
-
-    dlc_manifest = repo_root / "CinterForgeServer" / "cinter" / "build_cinterforge" / "dlc" / "cinterforge_dlcs.json"
-    dlc_spreadsheet = _find_dlc_spreadsheet(repo_root)
-    mods_report: dict[str, Any] = {
-        "manifest": _display_path(repo_root, dlc_manifest),
-        "spreadsheet": _display_path(repo_root, dlc_spreadsheet) if dlc_spreadsheet else None,
-        "found": [],
-        "missing": [],
-    }
-    try:
-        json_items = _iter_dlc_items(_safe_json_load(dlc_manifest)) if dlc_manifest.is_file() else []
-        spreadsheet_items = _iter_dlc_spreadsheet_items(dlc_spreadsheet) if dlc_spreadsheet else []
-        found_names = []
-        for item in _merge_dlc_items(json_items, spreadsheet_items):
-            for candidate in (item.get("name"), item.get("sheet"), item.get("id")):
-                candidate = str(candidate or "").strip()
-                if candidate and candidate not in found_names:
-                    found_names.append(candidate)
-        mods_report["found"] = found_names
-    except Exception as exc:
-        mods_report["error"] = str(exc)
+        name = spec["template"]
+        paths = svgs.get(name.upper(), [])
+        if len(paths) != 1:
+            missing_svgs.append(name)
+        exact_results.append({"group": spec["content_id"], "templates": [
+            {"name": name, "found": len(paths) == 1,
+             "paths": [_display_path(repo_root, p) for p in paths]}], "aliases": {}})
+    assignments, catalog = _discovered_model_mods(repo_root)
+    mods_report = {"manifest": _display_path(repo_root, catalog),
+                   "found": [item["id"] for item, _face in assignments], "missing": []}
 
     return {
         "source_root": source_root.as_posix(),
         "exact": exact_results,
         "counted": [],
         "mods": mods_report,
-        "missing_psds": missing_psds,
-        "found_psd_count": sum(len(v) for v in psds.values()),
-        "pack_spreadsheet": _display_path(repo_root, pack_spreadsheet) if pack_spreadsheet else None,
+        "missing_svgs": missing_svgs,
+        "found_svg_count": sum(len(v) for v in svgs.values()),
+        "pack_source": "Builds/Templates/SVG",
     }
 
 
@@ -4640,12 +3975,12 @@ def write_build_asset_report(
         report = _template_requirement_report(repo_root)
     else:
         report = {
-            "source_root": "Assistant template source manifest",
+            "source_root": "Canonical SVG template library",
             "exact": [],
             "counted": [],
             "mods": {},
-            "missing_psds": [],
-            "found_psd_count": 0,
+            "missing_svgs": [],
+            "found_svg_count": 0,
             "pack_spreadsheet": None,
             "requirements_audit_skipped": True,
         }
@@ -4665,8 +4000,8 @@ def write_build_asset_report(
     lines.append("# CinterForge Build Asset Report")
     lines.append("")
     lines.append(f"Generated: {json_payload['generated_at']}")
-    lines.append(f"PSD source root: `{report['source_root']}`")
-    lines.append(f"Found PSD files: {report['found_psd_count']}")
+    lines.append(f"SVG source root: `{report['source_root']}`")
+    lines.append(f"Found SVG files: {report['found_svg_count']}")
     lines.append("")
     mods_report = report.get("mods") or {}
     if mods_report:
@@ -4681,13 +4016,15 @@ def write_build_asset_report(
         if mods_report.get("error"):
             lines.append(f"DLC manifest read error: `{mods_report.get('error')}`")
         lines.append("")
-    lines.append("## Missing PSD Worklist")
+    lines.append("## Missing SVG Worklist")
+    if report.get("pack_source"):
+        lines.append(f"Pack source: `{report['pack_source']}`")
     lines.append("")
-    if report["missing_psds"]:
-        for name in report["missing_psds"]:
+    if report["missing_svgs"]:
+        for name in report["missing_svgs"]:
             lines.append(f"- [ ] `{name}`")
-    else:
-        lines.append("No missing PSDs for the currently defined build pack/card requirements.")
+    elif report.get("pack_source"):
+        lines.append("No missing SVGs for the inspected explicit Pack template references.")
     lines.append("")
 
     if build_outputs:
@@ -4722,7 +4059,7 @@ def write_build_asset_report(
             title = f"{pack_kind} - {pack_name}" if pack_kind else str(pack_name)
             lines.append(f"### {title}")
             if pack_template:
-                lines.append(f"- Pack template: `{pack_template}.psd`")
+                lines.append(f"- Pack template: `{pack_template}.svg`")
             if card_image:
                 lines.append(f"- Pack card: `{card_image}`")
             if archive:
@@ -4748,28 +4085,14 @@ def write_build_asset_report(
         for item in group["templates"]:
             status = "FOUND" if item["found"] else "MISSING"
             if item["paths"]:
-                lines.append(f"- {status}: `{item['name']}.psd` - {', '.join('`' + p + '`' for p in item['paths'])}")
+                lines.append(f"- {status}: `{item['name']}.svg` - {', '.join('`' + p + '`' for p in item['paths'])}")
             else:
-                lines.append(f"- {status}: `{item['name']}.psd`")
-        lines.append("")
-    lines.append("## Count-Based Pack Requirements")
-    lines.append("")
-    for group in report["counted"]:
-        lines.append(f"### {group['group']}")
-        lines.append(f"Found {group['found_count']} of {group['required_count']} PSDs.")
-        if group["matched_psds"]:
-            lines.append("Existing PSDs:")
-            for item in group["matched_psds"]:
-                lines.append(f"- `{item['name']}.psd` - {', '.join('`' + p + '`' for p in item['paths'])}")
-        if group["suggested_missing_psds"]:
-            lines.append("Suggested missing PSD names:")
-            for name in group["suggested_missing_psds"]:
-                lines.append(f"- `{name}`")
+                lines.append(f"- {status}: `{item['name']}.svg`")
         lines.append("")
     _write_if_changed(md_path, ("\n".join(lines) + "\n").encode("utf-8"))
     log(f"build asset manifest/report written: {md_path}")
-    if report["missing_psds"]:
-        log(f"WARNING: build asset report lists {len(report['missing_psds'])} missing PSD entries/slots")
+    if report["missing_svgs"]:
+        log(f"WARNING: build asset report lists {len(report['missing_svgs'])} missing SVG entries/slots")
     return md_path
 
 def write_universal_payload_report(repo_root: Path, outputs: dict[str, Any]) -> Path:
@@ -5024,6 +4347,8 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--repo-root", default=str(REPO_ROOT_DEFAULT), help="CinterForge repo root")
     ap.add_argument("--cinter-root", default="", help="Parent Cinter repo root; used for Research/Examples")
     ap.add_argument("--only-game-catalogs", action="store_true", help="Stage and validate authored game manifests without running other producers")
+    ap.add_argument("--templates-only", action="store_true",
+                    help="Render and validate canonical SVG template JPEGs only; no Pack or MOD production")
     ap.add_argument("--skip-templates", action="store_true")
     ap.add_argument("--skip-packs", action="store_true")
     ap.add_argument("--skip-mods", action="store_true")
@@ -5055,6 +4380,17 @@ def main(argv: list[str]) -> int:
     if not repo_root.is_dir():
         fail(f"repo root not found: {repo_root}")
     log(f"repo root: {repo_root}")
+    if args.templates_only:
+        if args.skip_templates or args.only_game_catalogs or args.dirty_items_file:
+            ap.error("--templates-only cannot be combined with --skip-templates, --only-game-catalogs or --dirty-items-file")
+        generate_template_cards(
+            repo_root,
+            only_templates=set(args.only_template),
+            force_templates=set(args.force_template),
+        )
+        if not args.only_template:
+            validate_canonical_svg_templates(repo_root)
+        return 0
     game_catalog = stage_assistant_game_catalogs(repo_root)
     if args.only_game_catalogs:
         return 0

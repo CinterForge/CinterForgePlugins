@@ -22,9 +22,9 @@ from openpyxl import load_workbook
 from openpyxl import Workbook
 import csv
 
-from cf.build_cinterforge.registry.yugioh_api.YuGiOhDatabase import update_yugioh_database 
-from cf.build_cinterforge.registry.yugioh_api.YuGiOhDatabase import addAttributes 
-from cf.build_cinterforge.registry.yugioh_api.YuGiOhDatabase import generate_ygo_json 
+from pipeline.setup.registry.yugioh_api.YuGiOhDatabase import update_yugioh_database 
+from pipeline.setup.registry.yugioh_api.YuGiOhDatabase import addAttributes 
+from pipeline.setup.registry.yugioh_api.YuGiOhDatabase import generate_ygo_json 
 
 from cf.io.CinterUCI import UCI
 from cf.io.CinterUCI import CardInfo
@@ -33,7 +33,7 @@ from cf.io.CinterUCI import write_all_values
 import requests
 import pandas as pd
 import time
-from cf.build_cinterforge.registry.image_signatures import write_image_signatures_for_publisher
+from pipeline.setup.registry.image_signatures import write_image_signatures_for_publisher
 
 
 
@@ -70,7 +70,7 @@ def _max_cards_from_args(args):
 
 # Registry path ownership: durable source warehouse stays in CIIData;
 # generated working artifacts stay in Builds/Intermediates.
-from cf.build_cinterforge.registry.paths import get_paths
+from pipeline.setup.registry.paths import get_paths
 _registry_paths = get_paths()
 my_data_folder = str(_registry_paths.source_root) + os.sep
 my_registry_folder = str(_registry_paths.stage_root)

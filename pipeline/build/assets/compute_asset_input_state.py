@@ -14,6 +14,9 @@ _BUILD_CINTERFORGE_ROOT = Path(__file__).resolve().parents[4] / "CinterForgeServ
 if str(_BUILD_CINTERFORGE_ROOT) not in sys.path:
     sys.path.insert(0, str(_BUILD_CINTERFORGE_ROOT))
 
+if str(Path(__file__).resolve().parents[3]) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
 import argparse
 import hashlib
 import json
@@ -32,6 +35,7 @@ VOLATILE_JSON_KEYS = {
 }
 
 from common.unicode_paths import assistant_project_entries, resolve_existing_path
+from common.input_csv import family_files
 
 def canonical_json(value):
     if isinstance(value, dict):
@@ -95,7 +99,7 @@ def iter_inputs(root: Path):
     if not root.is_dir():
         return
     for path in sorted(root.rglob('*'), key=lambda p: p.as_posix().lower()):
-        if not path.is_file() or path.name in VOLATILE_NAMES or path.name.startswith('._'):
+        if not path.is_file() or any(part.startswith('.') or part in VOLATILE_NAMES or part == '__MACOSX' for part in path.relative_to(root).parts):
             continue
         if '__pycache__' in path.parts:
             continue
@@ -121,35 +125,49 @@ def compute(repo_root: Path) -> dict[str, object]:
     templates_root = builds_root(repo_root) / 'Templates' / 'SVG'
     assistants_root = repo_root / 'CinterForgePlugins' / 'Assistants'
 
-    # Keep the aggregate digest compatible with v1 so an already-applied clean
-    # tree does not become dirty merely because detailed component tracking was added.
+    # Hash the actual current authored and producer inputs. The SVG cutover
+    # invalidates the historical retired-input fingerprint.
     aggregate = hashlib.sha256()
     files = 0
     for path in iter_inputs(templates_root) or []:
         add_file(aggregate, repo_root, path)
         files += 1
 
-    fixed_inputs = [
+    registry_inputs = [
         builds_root(repo_root) / 'Registry' / 'Output' / 'RegistryManifest.json',
         builds_root(repo_root) / 'Registry' / 'Output' / 'Upload' / 'RegistryManifest.json',
+    ]
+    input_root = repo_root / 'CinterForgeServer' / 'cf' / 'build_cinterforge' / 'input'
+    pack_inputs = family_files(input_root / 'CinterForge Packs')
+    dlc_inputs = family_files(input_root / 'CinterForge DLCs')
+    if not pack_inputs or not dlc_inputs:
+        missing = []
+        if not pack_inputs:
+            missing.append('CinterForge Packs')
+        if not dlc_inputs:
+            missing.append('CinterForge DLCs')
+        raise FileNotFoundError(f"Required authored CSV families missing in {input_root}: {', '.join(missing)}")
+    installer_inputs = sorted(assistants_root.rglob('INSTALL-Mod.install.json'))
+    generator_inputs = [
+        script_root / 'build' / 'assets' / 'generate_build_assets.py',
+        script_root / 'build' / 'assets' / 'select_dirty_asset_targets.py',
+        repo_root / 'CinterForgeServer' / 'cf' / 'imaging' / 'svg_card_compositor.py',
+        repo_root / 'CinterForgeServer' / 'cf' / 'imaging' / 'svg_template_controls.py',
+        repo_root / 'CinterForgeServer' / 'cf' / 'io' / 'CinterUCI.py',
+    ]
+    fixed_inputs = registry_inputs + pack_inputs + dlc_inputs + installer_inputs + generator_inputs + [
         builds_root(repo_root) / 'Models' / 'cinterforge_dlcs.json',
         builds_root(repo_root) / 'SteamPipe' / 'PlugIns' / 'generative_models.json',
         repo_root / 'CinterForgeWebApp' / 'data' / 'generative_models.json',
-        repo_root.parent / 'CinterPlugins' / 'Templates' / 'Cinter Assistant' / 'PluginCode' / 'INSTALL-Mod.install.json',
-        repo_root / 'CinterForgeOS/build/creativeSuite/input/Creative Suite.csv',
-        script_root / 'input' / 'Asset Libraries.csv',
-        script_root / 'input' / 'HuggingFace.csv',
-        script_root / 'assets/generate_build_assets.py',
     ]
     for path in fixed_inputs:
         add_file(aggregate, repo_root, path)
         files += 1
 
-    try:
-        from pipeline.setup.models.compute_dlc_state import compute as compute_dlc_state
-        dlc_digest = str(compute_dlc_state(repo_root).get('digest') or '')
-    except Exception as exc:
-        dlc_digest = f'error:{type(exc).__name__}:{exc}'
+    from pipeline.build.models.compute_dlc_state import compute as compute_dlc_state
+    dlc_digest = str(compute_dlc_state(repo_root).get('digest') or '')
+    if not dlc_digest:
+        raise RuntimeError("DLC state producer returned no digest")
     aggregate.update(b'dlc-state\0')
     aggregate.update(dlc_digest.encode('utf-8', errors='replace'))
     aggregate.update(b'\0')
@@ -160,16 +178,16 @@ def compute(repo_root: Path) -> dict[str, object]:
     template_paths: dict[str, Path] = {}
     if templates_root.is_dir():
         for svg in sorted(templates_root.rglob('*.svg'), key=lambda p: p.as_posix().casefold()):
-            if not svg.is_file() or svg.name.startswith('._'):
+            if not svg.is_file() or any(part.startswith('.') or part == '__MACOSX' for part in svg.relative_to(templates_root).parts):
                 continue
             template_id = svg.stem
-            previous = template_paths.get(template_id)
+            previous = template_paths.get(template_id.casefold())
             if previous is not None:
                 raise RuntimeError(
                     f'Duplicate template ID {template_id!r} in Templates/SVG: '
                     f'{previous} and {svg}'
                 )
-            template_paths[template_id] = svg
+            template_paths[template_id.casefold()] = svg
             # Include the repository-relative path as well as file contents so a
             # template move between Assistant owners is a real watched change.
             template_components[template_id] = files_digest(repo_root, [svg])
@@ -209,8 +227,8 @@ def compute(repo_root: Path) -> dict[str, object]:
             aggregate.update(rag_digest.encode('ascii'))
             aggregate.update(b'\0')
 
-    registry_digest = registry_manifest_digest(fixed_inputs[0])
-    upload_registry_digest = registry_manifest_digest(fixed_inputs[1])
+    registry_digest = registry_manifest_digest(registry_inputs[0])
+    upload_registry_digest = registry_manifest_digest(registry_inputs[1])
     components = {
         'templates': template_components,
         'assistant_rags': assistant_rag_components,
@@ -218,10 +236,10 @@ def compute(repo_root: Path) -> dict[str, object]:
         'registry_manifest_digest': registry_digest,
         'registry_upload_manifest_digest': upload_registry_digest,
         # Retained for state-file readability/backward compatibility only.
-        'registry': files_digest(repo_root, [fixed_inputs[0], fixed_inputs[1]]),
-        'dlc': dlc_digest,
-        'pack_definitions': files_digest(repo_root, [fixed_inputs[5], fixed_inputs[6], fixed_inputs[7]]),
-        'generator': files_digest(repo_root, [fixed_inputs[8]]),
+        'registry': files_digest(repo_root, [registry_inputs[0], registry_inputs[1]]),
+        'dlc': files_digest(repo_root, dlc_inputs) + ':' + dlc_digest,
+        'pack_definitions': files_digest(repo_root, pack_inputs + installer_inputs),
+        'generator': files_digest(repo_root, generator_inputs),
     }
     return {
         'schema': 'cinterforge.asset-input-state.v2',

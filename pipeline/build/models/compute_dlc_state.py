@@ -8,11 +8,11 @@ from pathlib import Path
 import sys
 
 # Direct CLI invocation must still import the canonical storage authority.
-_CINTERFORGE_SERVER_ROOT = Path(__file__).resolve().parents[3]
+_CINTERFORGE_SERVER_ROOT = Path(__file__).resolve().parents[4] / "CinterForgeServer"
 if str(_CINTERFORGE_SERVER_ROOT) not in sys.path:
     sys.path.insert(0, str(_CINTERFORGE_SERVER_ROOT))
 
-from cf.io.CinterFileIO import cinterforgeBuildsRootPath
+from cf.io.CinterIO import cinterforgeBuildsRootPath
 
 EXCLUDED_TOP_LEVEL = {
     ".cloudflare_cache",
@@ -114,7 +114,7 @@ def iter_model_files(model_root: Path):
             rel = path.relative_to(model_root)
         except ValueError:
             continue
-        if not rel.parts:
+        if not rel.parts or any(part.startswith(".") or part in {"__MACOSX", "Thumbs.db"} for part in rel.parts):
             continue
         if rel.parts[0] in EXCLUDED_TOP_LEVEL:
             continue
@@ -127,7 +127,7 @@ def iter_model_files(model_root: Path):
 
 
 def compute(repo_root: Path) -> dict[str, object]:
-    script_root = repo_root / "CinterForgeServer" / "cinter" / "build_cinterforge"
+    script_root = repo_root / "CinterForgeServer" / "cf" / "build_cinterforge"
     model_root = cinterforgeBuildsRootPath(repo_root) / "Models"
     h = hashlib.sha256()
 

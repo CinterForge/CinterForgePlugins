@@ -10,6 +10,10 @@ Run --plan to inspect the entire graph without performing acquisition or writes.
 from __future__ import annotations
 
 import argparse
+import hashlib
+import platform
+import tempfile
+import zipfile
 import os
 import json
 import subprocess
@@ -26,22 +30,30 @@ GRAPH: dict[str, tuple[tuple[str, str, tuple[str, ...]], ...]] = {
         ('assistant-source', 'pipeline/setup/external/external_assistant_sources.py', ('--repo-root', '{workspace}')),
         ('template-source', 'pipeline/setup/external/external_template_sources.py', ('--repo-root', '{workspace}')),
         ('acquisition', 'pipeline/setup/acquisition/run_acquisition.py', ('--repo-root', '{workspace}')),
-        ('data-sources', 'pipeline/setup/dataSources/build_data_sources.py', ('--repo-root', '{workspace}')),
+        # Creative Suite source-provider catalog generation is deferred with
+        # the remaining Suite tools. Its authored CSV is retained; no shipping
+        # Pack or RAG producer consumes the retired data_sources.json output.
         ('registry', 'pipeline/setup/registry/create_registry.py', ('--no-upload', 'True')),
         ('assistant-rags', 'RAG/build_assistant_rags.py', ('--repo-root', '{workspace}')),
         ('topic-rags', 'RAG/build_all_rags.py', ('--repo-root', '{workspace}', '--output-root', '{builds}/Intermediates/RAG')),
+        # Only Q4 is required for the loaded Cinter Card. The much larger
+        # BuiltIn inference models remain an explicit model installation target.
+        ('card-model', 'pipeline/build/models/model_pipeline.py', ('prepare', '--builds', '{builds}')),
     ),
     'build': (
-        ('assistant-assets', 'Tools/generate_assistant_assets.py', ('--repo-root', '{workspace}')),
-        ('asset-fingerprints', 'pipeline/build/assets/compute_asset_input_state.py', ('--repo-root', '{workspace}')),
-        ('dirty-assets', 'pipeline/build/assets/select_dirty_asset_targets.py', ('--repo-root', '{workspace}')),
-        ('card-and-pack-assets', 'pipeline/build/assets/generate_build_assets.py', ('--repo-root', '{workspace}')),
+        # The canonical generator owns SVG template rendering and its per-template
+        # fingerprints. The old PSD adapter invoked it twice, and the separate
+        # artwork selector's output was never passed to this full Build.
+        # RAG production belongs to Setup, not a nested Build subprocess.
+        ('card-and-pack-assets', 'pipeline/build/assets/generate_build_assets.py',
+         ('--repo-root', '{workspace}', '--skip-rags')),
     ),
     'stage': (
         ('pack-payloads', 'pipeline/stage/stage_steam_packs.py', ('prepare', '--builds-root', '{builds}')),
     ),
     'test': (
-        ('asset-validation', 'pipeline/test/assets/verify_update_assets.py', ('--builds-root', '{builds}', '--repo-root', '{workspace}')),
+        ('asset-validation', 'pipeline/test/assets/verify_update_assets.py',
+         ('--builds-root', '{builds}', '--repo-root', '{workspace}', '--full-build')),
     ),
 }
 
@@ -49,8 +61,8 @@ GRAPH: dict[str, tuple[tuple[str, str, tuple[str, ...]], ...]] = {
 # Model training and DLC baking are not appropriate on a Website test machine.
 EXPLICIT_TARGETS = {
     'model-sources': ('pipeline/setup/models/prepare_cinter_sources.py', ()),
-    'model-catalog-downloads': ('pipeline/setup/models/lifecycle.py', ('setup', '--dry-run')),
-    'model-catalog-state': ('pipeline/setup/models/lifecycle.py', ('build', '--dry-run')),
+    'model-catalog-downloads': ('pipeline/build/models/lifecycle.py', ('setup', '--dry-run')),
+    'model-catalog-state': ('pipeline/build/models/lifecycle.py', ('build', '--dry-run')),
     'model-bake': ('pipeline/build/models/cinterforge_build_all_dlc.sh', ('--skip-cinter-construction',)),
     'model-discovery': ('pipeline/stage/models/pack_discovery.py', ()),
     'registry-state': ('pipeline/setup/provenance/compute_producer_input_state.py', ('--repo-root', '{workspace}', '--kind', 'registry')),
@@ -69,9 +81,81 @@ def plan(phase: str, builds: Path, topics: tuple[str, ...] = ()) -> list[dict]:
         if name == 'topic-rags' and topics:
             argv.extend(['--topics', *topics])
         executable = 'bash' if source.suffix == '.sh' else sys.executable
+        runtime = 'Server RuntimeEnv' if name == 'card-and-pack-assets' else 'host'
         result.append({'name': name, 'source': relative, 'owner': 'CinterForgePlugins',
-                       'phase': phase, 'exists': source.is_file(), 'command': [executable, str(source), *argv]})
+                       'phase': phase, 'exists': source.is_file(), 'runtime': runtime,
+                       'command': [executable, str(source), *argv]})
     return result
+
+
+def card_runtime(builds: Path) -> tuple[Path, str]:
+    """Select the already accepted native Server RuntimeEnv, not host Python."""
+    target = {'Darwin': 'mac', 'Linux': 'linux', 'Windows': 'win'}.get(platform.system())
+    arch = {'aarch64': 'arm64', 'arm64': 'arm64', 'x86_64': 'x64',
+            'amd64': 'x64'}.get(platform.machine().lower())
+    if (target, arch) not in {('mac', 'arm64'), ('linux', 'x64'), ('win', 'x64')}:
+        raise RuntimeError(f'Unsupported native Card build target: {target}/{arch}')
+    stage = builds / 'CinterForgeServer/Staged/0.1.0/Environments' / target / arch
+    archive = stage / 'RuntimeEnv.zip'
+    receipt_path = stage / 'RuntimeEnv.test.json'
+    if not archive.is_file() or not receipt_path.is_file():
+        raise RuntimeError(f'Card Build requires the tested Server RuntimeEnv: {archive} '
+                           f'and {receipt_path}; run Server ./Cinter all {target}')
+    receipt = json.loads(receipt_path.read_text(encoding='utf-8'))
+    with archive.open('rb') as stream:
+        digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+    expected = {'schema': 'cinterforge.python-environment.test.v1', 'version': '0.1.0',
+                'profile': 'RuntimeEnv', 'platform': target, 'arch': arch,
+                'archive_sha256': digest, 'bytes': archive.stat().st_size, 'result': 'pass'}
+    if any(receipt.get(key) != value for key, value in expected.items()) or \
+            'bundled Cairo SVG' not in receipt.get('passed_probes', []):
+        raise RuntimeError(f'Server RuntimeEnv Cairo Test receipt does not match archive: {receipt_path}')
+    with zipfile.ZipFile(archive) as bundle:
+        manifest = json.loads(bundle.read('manifest.json'))
+        entrypoint = ('python/python.exe' if target == 'win' else 'python/bin/cinter-python')
+        if (manifest.get('schema') != 'cinterforge.python-environment.candidate.v1'
+                or manifest.get('version') != '0.1.0' or manifest.get('profile') != 'RuntimeEnv'
+                or manifest.get('inputs', {}).get('platform') != target
+                or manifest.get('inputs', {}).get('arch') != arch
+                or entrypoint not in manifest['files']
+                or (target != 'win' and manifest.get('entrypoint') != entrypoint)):
+            raise RuntimeError(f'Unexpected Server RuntimeEnv manifest: {archive}')
+    return archive, entrypoint
+
+
+def run_card_assets(builds: Path, arguments: list[str]) -> int:
+    """Run one Card producer in the verified relocated environment.
+
+    The Server archive already includes Cairo, Pillow, EXIF, fonts and the
+    other Card I/O dependencies. Use the Server extraction implementation;
+    no host pip installation, second environment build, or retained scratch.
+    """
+    archive, entrypoint = card_runtime(builds)
+    server = WORKSPACE / 'CinterForgeServer'
+    sys.path.insert(0, str(server))
+    try:
+        from cf.build_cinterforge.runtime.developer_runtime_bundle import _safe_extract
+    finally:
+        sys.path.remove(str(server))
+
+    scratch_root = builds / 'Intermediates/Plugins'
+    scratch_root.mkdir(parents=True, exist_ok=True)
+    source = REPO / 'pipeline/build/assets/generate_build_assets.py'
+    with tempfile.TemporaryDirectory(prefix='card-producer-', dir=scratch_root) as temporary:
+        scratch = Path(temporary)
+        print(f'[Plugins Card Build] Using tested {archive}', flush=True)
+        _safe_extract(archive, scratch)
+        interpreter = scratch / entrypoint
+        command = [str(interpreter), '-B', '-I', str(source), *arguments]
+        environment = os.environ.copy()
+        for key in ('PYTHONHOME', 'PYTHONPATH', 'PYTHONUSERBASE', 'VIRTUAL_ENV',
+                    'LD_LIBRARY_PATH', 'LD_PRELOAD', 'DYLD_LIBRARY_PATH',
+                    'DYLD_FALLBACK_LIBRARY_PATH', 'DYLD_INSERT_LIBRARIES'):
+            environment.pop(key, None)
+        environment.update(PYTHONNOUSERSITE='1', PYTHONDONTWRITEBYTECODE='1',
+                           TMPDIR=str(scratch), TEMP=str(scratch), TMP=str(scratch))
+        print(f'[Plugins Card Build] {interpreter} {source}', flush=True)
+        return subprocess.run(command, cwd=WORKSPACE, env=environment, check=False).returncode
 
 
 def execute(phase: str, builds: Path, topics: tuple[str, ...] = ()) -> dict:
@@ -89,7 +173,10 @@ def execute(phase: str, builds: Path, topics: tuple[str, ...] = ()) -> dict:
     environment['PYTHONPATH'] = os.pathsep.join([*shared, environment.get('PYTHONPATH', '')])
     for task in tasks:
         if not task['exists']:
+            print(f"[Plugins {phase}][FATAL] Missing producer source: {REPO / task['source']}", file=sys.stderr, flush=True)
             task['returncode'] = 127
+        elif task['name'] == 'card-and-pack-assets':
+            task['returncode'] = run_card_assets(builds, task['command'][2:])
         else:
             print(f"[Plugins {phase}] {task['name']}: {' '.join(task['command'])}", flush=True)
             task['returncode'] = subprocess.run(task['command'], cwd=WORKSPACE, env=environment, check=False).returncode

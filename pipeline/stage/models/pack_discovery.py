@@ -1,7 +1,6 @@
-"""Discover authored DLC packs using their Steam App IDs in directory names.
+"""Discover CinterForge content Packs from named source folders.
 
-Source of truth: CinterForgePlugins/Assistants/<Assistant>/Packs*/<MODE>-<Name>-<AppID>.
-No static name-to-AppID table is maintained.
+Numeric legacy distribution suffixes are metadata, never content identities.
 """
 
 from __future__ import annotations
@@ -10,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 import re
 
-PACK_PATTERN = re.compile(r"^(?P<mode>[A-Z]+)-(?P<name>.+)-(?P<app_id>[0-9]{7})$")
+PACK_PATTERN = re.compile(r"^(?P<mode>[A-Z]+)-(?P<name>[A-Za-z0-9][A-Za-z0-9_-]*?)(?:-(?P<app_id>[0-9]{6,7}))?$")
 
 
 @dataclass(frozen=True)
@@ -18,18 +17,29 @@ class AuthoredPack:
     assistant: str
     mode: str
     name: str
-    app_id: int
+    app_id: int | None
     directory: Path
+
+    @property
+    def content_id(self) -> str:
+        return f"PACK-{self.mode}-{self.name}"
 
 
 def discover_packs(plugins_root: Path) -> list[AuthoredPack]:
-    """Return DLC packs, failing on malformed folders or duplicate App IDs."""
-    assistants_root = plugins_root / "Assistants"
+    """Return named Packs; duplicate content IDs are errors, not shared vendor IDs."""
+    plugins_root = plugins_root.resolve()
+    svg_root = plugins_root.parent / "Builds/Templates/SVG"
+    assistants_root = svg_root if svg_root.is_dir() else plugins_root / "Assistants"
+    return discover_pack_folders(assistants_root)
+
+
+def discover_pack_folders(assistants_root: Path) -> list[AuthoredPack]:
+    """Discover Pack identities independent of the source root or distributor."""
     if not assistants_root.is_dir():
         raise FileNotFoundError(f"Assistant source directory not found: {assistants_root}")
 
     packs: list[AuthoredPack] = []
-    app_ids: dict[int, Path] = {}
+    identities: dict[str, Path] = {}
     for assistant in sorted(assistants_root.iterdir()):
         if not assistant.is_dir() or assistant.name.startswith("."):
             continue
@@ -43,13 +53,12 @@ def discover_packs(plugins_root: Path) -> list[AuthoredPack]:
                     continue
                 match = PACK_PATTERN.fullmatch(folder.name)
                 if match is None:
-                    raise ValueError(f"Pack folder must be MODE-Name-7digitSteamAppID: {folder}")
-                app_id = int(match.group("app_id"))
-                if app_id in app_ids:
-                    raise ValueError(
-                        f"Duplicate Steam DLC App ID {app_id}: {app_ids[app_id]} and {folder}"
-                    )
-                app_ids[app_id] = folder
+                    raise ValueError(f"Pack folder must be MODE-Name: {folder}")
+                app_id = int(match.group("app_id")) if match.group("app_id") else None
+                identity = f"PACK-{match.group('mode')}-{match.group('name')}".casefold()
+                if identity in identities:
+                    raise ValueError(f"Duplicate Pack content ID {identity}: {identities[identity]} and {folder}")
+                identities[identity] = folder
                 packs.append(AuthoredPack(
                     assistant=assistant.name,
                     mode=match.group("mode"),
@@ -62,25 +71,129 @@ def discover_packs(plugins_root: Path) -> list[AuthoredPack]:
     return packs
 
 
+def _visible_svg_files(folder: Path) -> list[Path]:
+    return sorted(
+        (path for path in folder.rglob("*.svg") if path.is_file()
+         and not any(part.startswith(".") or part == "__MACOSX"
+                     for part in path.relative_to(folder).parts)),
+        key=lambda path: path.as_posix().casefold(),
+    )
+
+
+def _words(value: str) -> tuple[str, ...]:
+    return tuple(re.findall(r"[a-z0-9]+", value.casefold()))
+
+
+def discover_svg_products(svg_root: Path, projects_root: Path) -> list[dict]:
+    """Discover faces, named category membership, and Story relationships.
+
+    Card categories in the source tree establish membership. The handful of
+    category conventions below describe the existing authoring layout, not a
+    list of Pack products or vendor IDs. An unassigned face is recorded as
+    unavailable rather than emitted as an empty installable Pack.
+    """
+    import json
+
+    specs = []
+    for pack in discover_pack_folders(svg_root):
+        faces = _visible_svg_files(pack.directory / "Pack Card")
+        if len(faces) != 1:
+            raise ValueError(f"Expected one authored Pack face: {pack.directory}; found {faces}")
+        face = faces[0]
+        owner = pack.directory.parent.parent
+        roots = [folder for folder in owner.iterdir()
+                 if folder.is_dir() and (folder.name == "Cards" or folder.name.startswith("Cards ("))]
+        cards = [card for folder in roots for card in _visible_svg_files(folder)]
+        label = _words(pack.name)
+        membership = []
+        unavailable = ""
+        story = None
+        # Explicit children in a Pack directory take precedence over shared
+        # Assistant categories. Future products can use this without code changes.
+        owned = [card for card in _visible_svg_files(pack.directory) if card != face]
+        if owned:
+            membership = [card.stem for card in owned]
+        elif pack.mode == "STORY":
+            story = f"STORY-{pack.name}"
+            if story == "STORY-Welcome-To-The-Lobby":
+                story = "STORY-Lets-All-Go-to-the-Lobby"
+            if not (projects_root / story).is_dir():
+                unavailable = f"Story project is not authored: {story}"
+            else:
+                membership = [story]
+        elif owner.name == "Cinter Assistant" and pack.mode == "COLLECTION":
+            membership = [card.stem for card in cards if card.stem.startswith("MAKER-")]
+        elif pack.mode == "CINTER":
+            membership = [card.stem for card in cards if card.stem.startswith("CONV-")]
+            if owner.name == "Cinter Assistant":
+                membership += [card.stem for card in cards if card.stem.startswith("SOURCE-")]
+        elif owner.name == "Identifire" and pack.mode in {"BREWERY", "IDENTIFIRE"}:
+            # Registry and Conversation templates explicitly name their publisher.
+            publisher = tuple(word for word in label if word != "assistant")
+            if publisher == ("magic", "the", "gathering"):
+                publisher = ("magic",)
+            prefix = "CONV-" if pack.mode == "BREWERY" else "UCREG-"
+            membership = [card.stem for card in cards if card.stem.startswith(prefix)
+                          and _words(card.stem.removeprefix(prefix)) == publisher]
+        elif owner.name == "Lagomorph":
+            # The authored Games manifest still declares both titles authoring.
+            unavailable = "Lagomorph game delivery is not release-ready"
+        else:
+            # Category name, including the Experience/<category> hierarchy.
+            # 'Creative Suite' and 'CraftMaster' own named subgroup folders.
+            for card in cards:
+                category = _words(card.parent.name)
+                if category == label or (label and category[:len(label)] == label):
+                    membership.append(card.stem)
+                elif len(label) > 1 and label[-2:] == ("experience", "card") and category == label[:-2]:
+                    membership.append(card.stem)
+            if owner.name == "CraftMaster" and label == ("craftmaster",):
+                membership = [card.stem for card in cards]
+        # An authored, colocated metadata file can declare exact content for
+        # cases the directory categories cannot express. No global catalog.
+        metadata = pack.directory / "Pack.json"
+        if metadata.is_file():
+            declaration = json.loads(metadata.read_text(encoding="utf-8"))
+            declared = declaration.get("cards")
+            if not isinstance(declared, list) or not all(isinstance(item, str) and item for item in declared):
+                raise ValueError(f"Invalid Pack cards declaration: {metadata}")
+            membership = declared
+            unavailable = "" if membership else "No declared content"
+        if not membership and not unavailable:
+            unavailable = "No authored content assigned to this Pack face"
+        if len({name.casefold() for name in membership}) != len(membership):
+            raise ValueError(f"Duplicate content in {pack.content_id}: {membership}")
+        specs.append({
+            "content_id": pack.content_id, "artifact_name": pack.content_id,
+            "name": pack.name.replace("-", " "), "title": pack.name.replace("-", " "),
+            "kind": pack.mode, "pack_path": face, "template": face.stem,
+            "pack_template_path": face, "source_directory": pack.directory,
+            "cards": sorted(membership, key=str.casefold),
+            "required_count": len(membership), "expand_variants": False,
+            "legacy_steam_app_id": str(pack.app_id) if pack.app_id and pack.app_id >= 1000000 else "",
+            "unavailable_reason": unavailable,
+        })
+    return sorted(specs, key=lambda spec: spec["content_id"].casefold())
+
+
 def print_pack_report(packs: list[AuthoredPack]) -> None:
     """Print the authored Pack inventory and its Steam DLC identities."""
-    print("\nCINTERFORGE STEAM DLC PACK DISCOVERY")
+    print("\nCINTERFORGE CONTENT PACK DISCOVERY")
     print("=" * 100)
-    print(f"{'DLC APP ID':<12} {'MODE':<13} {'PACK':<48} ASSISTANT")
+    print(f"{'CONTENT ID':<64} ASSISTANT")
     print("-" * 100)
-    for pack in sorted(packs, key=lambda item: (item.mode, item.name, item.app_id)):
-        print(f"{pack.app_id:<12} {pack.mode:<13} {pack.name:<48} {pack.assistant}")
+    for pack in sorted(packs, key=lambda item: item.content_id.casefold()):
+        print(f"{pack.content_id:<64} {pack.assistant}")
     print("=" * 100)
     print(f"Total Packs: {len(packs)}")
-    print(f"Unique DLC IDs: {len({pack.app_id for pack in packs})}")
-    print("SUCCESS: All discovered Packs have unique, valid Steam DLC IDs.\n")
+    print(f"Unique content IDs: {len({pack.content_id.casefold() for pack in packs})}")
 
 
 def main() -> int:
     """Inspect the real authored Pack folders without building or publishing."""
     import argparse
 
-    parser = argparse.ArgumentParser(description="List CinterForge authored Packs and Steam DLC IDs")
+    parser = argparse.ArgumentParser(description="List CinterForge authored content Packs")
     parser.add_argument("plugins_root", type=Path, help="Path to CinterForgePlugins")
     parser.add_argument("--output-json", type=Path, default=None, help="Write full inventory as JSON")
     parser.add_argument("--summary-only", action="store_true", help="Only print Pack IDs")
@@ -116,7 +229,9 @@ def build_source_inventory(plugins_root: Path) -> dict:
 
     plugins_root = plugins_root.resolve()
     packs = discover_packs(plugins_root)
-    assistants_root = plugins_root / "Assistants"
+    assistants_root = (plugins_root.parent / "Builds/Templates/SVG"
+                       if (plugins_root.parent / "Builds/Templates/SVG").is_dir()
+                       else plugins_root / "Assistants")
     inventory = {"source_root": str(plugins_root), "packs": [], "assistants": [], "totals": {}}
     totals = Counter()
     for pack in sorted(packs, key=lambda item: (item.assistant, item.mode, item.name)):
@@ -125,8 +240,9 @@ def build_source_inventory(plugins_root: Path) -> dict:
         categories = classify_files(relative_files)
         entry = {
             "assistant": pack.assistant, "mode": pack.mode, "name": pack.name,
+            "content_id": pack.content_id,
             "steam_dlc_id": pack.app_id,
-            "directory": str(pack.directory.relative_to(plugins_root)),
+            "directory": str(pack.directory.relative_to(plugins_root.parent)),
             "files": relative_files, "categories": categories,
         }
         inventory["packs"].append(entry)
@@ -145,8 +261,8 @@ def build_source_inventory(plugins_root: Path) -> dict:
             shared_files.append(str(path.relative_to(assistant)))
         categories = classify_files(shared_files)
         inventory["assistants"].append({
-            "name": assistant.name, "directory": str(assistant.relative_to(plugins_root)),
-            "pack_dlc_ids": [pack.app_id for pack in packs if pack.assistant == assistant.name],
+            "name": assistant.name, "directory": str(assistant.relative_to(plugins_root.parent)),
+            "pack_content_ids": [pack.content_id for pack in packs if pack.assistant == assistant.name],
             "shared_files": shared_files, "categories": categories,
             "ownership_note": "Assistant-level files are not automatically assigned to DLCs.",
         })
@@ -203,7 +319,7 @@ def print_source_inventory(inventory: dict) -> None:
     print("=" * 100)
     for assistant in inventory["assistants"]:
         print(f"\nASSISTANT: {assistant['name']}")
-        print(f"  DLC IDs: {', '.join(map(str, assistant['pack_dlc_ids'])) or '(none)'}")
+        print(f"  Content IDs: {', '.join(assistant['pack_content_ids']) or '(none)'}")
         print("  ASSISTANT-SHARED SOURCES (not automatically owned by a DLC):")
         for category, files in assistant["categories"].items():
             print(f"    {category.upper()} ({len(files)}):")
@@ -212,7 +328,7 @@ def print_source_inventory(inventory: dict) -> None:
         for pack in inventory["packs"]:
             if pack["assistant"] != assistant["name"]:
                 continue
-            print(f"\n  PACK: {pack['mode']}-{pack['name']} | STEAM DLC: {pack['steam_dlc_id']}")
+            print(f"\n  PACK: {pack['content_id']}")
             print(f"    Folder: {pack['directory']}")
             for category, files in pack["categories"].items():
                 print(f"    {category.upper()} ({len(files)}):")
@@ -260,8 +376,8 @@ def collect_migration_inputs(root: Path) -> dict:
             if parent == root:
                 break
             match = PACK_PATTERN.fullmatch(parent.name)
-            if match is not None:
-                entry["owner"] = int(match.group("app_id"))
+            if match is not None and (parent.parent.name == "Packs" or parent.parent.name.startswith("Packs (")):
+                entry["owner"] = f"PACK-{match.group('mode')}-{match.group('name')}"
                 break
         result[extension].append(entry)
     return result

@@ -105,8 +105,16 @@ def main():
         if not isinstance(entries, list) or not entries:
             raise RuntimeError(f"No Pack entries in {manifest}; keys={list(data)}")
         sources = []
+        identities = set()
         for entry in entries:
-            for item in entry.get("payload_cards", []):
+            identity = str(entry.get("content_id") or "")
+            if not re.fullmatch(r"PACK-[A-Za-z0-9][A-Za-z0-9_-]*", identity) or identity.casefold() in identities:
+                raise RuntimeError(f"Missing or duplicate Pack content ID: {identity!r}")
+            identities.add(identity.casefold())
+            payloads = entry.get("payload_cards", [])
+            if not isinstance(payloads, list) or len(payloads) != 1:
+                raise RuntimeError(f"{identity}: expected exactly one generated Pack payload Card")
+            for item in payloads:
                 path = str(item)
                 if path.startswith("repo:Builds/"):
                     source = builds / path[len("repo:Builds/"):]
@@ -114,8 +122,12 @@ def main():
                     source = Path(path)
                     if not source.is_absolute():
                         source = builds / path.removeprefix("Builds/")
-                if not source.is_file():
-                    raise RuntimeError(f"Generated Pack payload missing: {source}")
+                if (not source.resolve().is_relative_to(builds.resolve())
+                        or source.name != f"{identity}.jpg" or not source.is_file()):
+                    raise RuntimeError(f"{identity}: invalid or missing generated Pack payload: {source}")
+                with source.open("rb") as stream:
+                    if stream.read(3) != b"\xff\xd8\xff":
+                        raise RuntimeError(f"{identity}: generated payload is not JPEG: {source}")
                 sources.append(source)
         if not sources:
             raise RuntimeError("No Pack payload cards generated. Do not use --skip-pack-payload-cards.")

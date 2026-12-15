@@ -1,0 +1,327 @@
+"""Focused source tests for the canonical SVG Pack/MOD producer.
+
+These exercise real authored templates and the supplied Lobby Game closure;
+loaded JPEG metadata and the full lifecycle require installed dependencies.
+"""
+import hashlib
+import json
+import sys
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+import zipfile
+
+from PIL import Image
+PLUGIN_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PLUGIN_ROOT))
+sys.path.insert(0, str(PLUGIN_ROOT / "pipeline/build"))
+from assets import generate_build_assets as producer
+from pipeline import production
+
+WORKSPACE = Path(__file__).resolve().parents[2]
+LOBBY = "PACK-STORY-Welcome-To-The-Lobby"
+MOD = "INSTALL-Mod-amd-realesrgan-x4plus"
+
+
+class SvgProductPipelineTest(unittest.TestCase):
+    def test_real_pack_and_mod_identity(self):
+        face = producer._pack_template_svg_from_spec(
+            WORKSPACE, {"pack_path": f"Retired/PSD/{LOBBY}.psd"}
+        )
+        self.assertEqual(face.suffix, ".svg")
+        self.assertEqual(face.stem, LOBBY)
+        mod = producer._mod_template_svgs_for_item(
+            WORKSPACE, {"template_id": MOD}, {}
+        )
+        self.assertEqual(len(mod), 1)
+        self.assertEqual(mod[0].stem, MOD)
+        self.assertEqual(producer._pack_content_template_svg_from_spec(
+            WORKSPACE, {"content_template_path": f"{MOD}.svg"}), mod[0])
+        with self.assertRaises(SystemExit):
+            producer._pack_template_svg_from_spec(WORKSPACE, {"template_path": face})
+
+    def test_resolution_rejects_missing_and_duplicate_ids(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            library = root / "Templates" / "SVG"
+            for folder in ("A", "B", "__MACOSX"):
+                (library / folder).mkdir(parents=True)
+            (library / "A" / "Card.svg").write_text("<svg/>")
+            (library / "__MACOSX" / "Card.svg").write_text("<svg/>")
+            with patch.object(producer, "builds_root", return_value=root):
+                self.assertEqual(producer._canonical_product_svg(root, "Card"),
+                                 library / "A" / "Card.svg")
+                with self.assertRaises(SystemExit):
+                    producer._canonical_product_svg(root, "Missing")
+                (library / "B" / "card.svg").write_text("<svg/>")
+                with self.assertRaises(SystemExit):
+                    producer._canonical_product_svg(root, "Card")
+
+    def test_lobby_archive_and_raster(self):
+        svg = producer._canonical_product_svg(WORKSPACE, LOBBY)
+        game = WORKSPACE / "Builds/InteractiveFiction/Projects/STORY-Lets-All-Go-to-the-Lobby/Game"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive = root / "Lobby.zip"
+            metadata = {"Title": "Let's All Go to the Lobby"}
+            payload = [("STORY-Lets-All-Go-to-the-Lobby", game)]
+            self.assertTrue(producer._write_pack_zip_if_changed(
+                archive, metadata, [], play_payloads=payload, template_svg=svg))
+            digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+            self.assertFalse(producer._write_pack_zip_if_changed(
+                archive, metadata, [], play_payloads=payload, template_svg=svg))
+            self.assertEqual(digest, hashlib.sha256(archive.read_bytes()).hexdigest())
+            producer._validate_pack_payload_archive(archive, svg, [])
+            with zipfile.ZipFile(archive) as z:
+                self.assertEqual(z.read(f"SVG/{svg.name}"), svg.read_bytes())
+                self.assertEqual(z.read(f"Play/{payload[0][0]}/index.html"),
+                                 (game / "index.html").read_bytes())
+            producer._apply_download_size_aliases(metadata, None, size_bytes=archive.stat().st_size)
+            self.assertEqual(metadata["download_size_bytes"], archive.stat().st_size)
+            jpeg = root / "Lobby.jpg"
+            producer._render_product_svg(svg, jpeg, metadata)
+            with Image.open(jpeg) as image:
+                self.assertEqual(image.format, "JPEG")
+                self.assertEqual(image.size, (750, 1189))
+            with self.assertRaises(SystemExit):
+                producer._write_pack_zip_if_changed(archive, metadata, [],
+                    play_payloads=[("missing", root / "missing")], template_svg=svg)
+            self.assertEqual(digest, hashlib.sha256(archive.read_bytes()).hexdigest())
+            self.assertFalse(archive.with_suffix(".zip.tmp").exists())
+
+    def test_content_discovery_without_retired_catalogs(self):
+        from pipeline.stage.models.pack_discovery import discover_pack_folders
+        from assets import select_dirty_asset_targets as dirty
+
+        with patch.object(producer, "_find_pack_spreadsheet", side_effect=AssertionError("retired Pack catalog")), \
+             patch.object(producer, "_find_dlc_spreadsheet", side_effect=AssertionError("retired DLC catalog")):
+            specs = producer._discovered_pack_specs(WORKSPACE)
+            by_id = {spec["content_id"]: spec for spec in specs}
+            self.assertEqual(len(specs), 29)
+            self.assertEqual(len(by_id), 29)
+            self.assertEqual(by_id["PACK-STORY-Welcome-To-The-Lobby"]["cards"],
+                             ["STORY-Lets-All-Go-to-the-Lobby"])
+            self.assertEqual(by_id["PACK-BREWERY-Magic-The-Gathering-Assistant"]["cards"], ["CONV-MAGIC"])
+            self.assertEqual(by_id["PACK-IDENTIFIRE-Magic-The-Gathering"]["cards"], ["UCREG-MAGIC"])
+            self.assertTrue(by_id["PACK-STORY-Candlewood-Manor"]["unavailable_reason"])
+            self.assertEqual(by_id["PACK-COLLECTION-Lagomorph-1"]["legacy_steam_app_id"],
+                             by_id["PACK-STORY-Lagomorph-2"]["legacy_steam_app_id"])
+            self.assertEqual(by_id["PACK-STORY-CraftMaster-University"]["legacy_steam_app_id"], "")
+            self.assertEqual(len(dirty.pack_rows(WORKSPACE)), 25)
+            assignments, catalog = producer._discovered_model_mods(WORKSPACE)
+            self.assertEqual(len(assignments), 6)
+            self.assertEqual(len(dirty.mod_targets(WORKSPACE)), 6)
+            self.assertEqual(catalog.name, "HuggingFace.csv")
+            self.assertTrue(all(item["content_id"].startswith("MOD-") for item, _ in assignments))
+            self.assertEqual(len(producer._template_requirement_report(WORKSPACE)["exact"]), 29)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            packs = root / "Assistant/Packs"
+            for name in ("FORGE-One-4921999", "FORGE-Two-4921999", "FORGE-Three"):
+                (packs / name).mkdir(parents=True)
+            self.assertEqual({pack.content_id for pack in discover_pack_folders(root)},
+                             {"PACK-FORGE-One", "PACK-FORGE-Two", "PACK-FORGE-Three"})
+            (packs / "FORGE-One").mkdir()
+            with self.assertRaisesRegex(ValueError, "Duplicate Pack content ID"):
+                discover_pack_folders(root)
+
+    def test_discovered_story_pack_build_renders_and_packages(self):
+        # Native EXIF I/O requires the accepted Server RuntimeEnv. Here the
+        # discovery, ZIP, SVG raster and generated catalog are real; the native
+        # UCI/EXIF boundary is explicitly a fixture, not native acceptance.
+        import shutil
+        from contextlib import ExitStack
+
+        class FixtureUCI:
+            def __init__(self, value):
+                self.value = value
+
+            def initialize_from_generated_card(self, *args):
+                self.value = "fixture-" + str(args[-2])
+
+            def getCardUCIString(self):
+                return self.value
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            builds = root / "Builds"
+            source = producer._canonical_product_svg(WORKSPACE, LOBBY)
+            face = builds / "Templates/SVG/IDE/Packs/STORY-Welcome-To-The-Lobby/Pack Card" / source.name
+            face.parent.mkdir(parents=True)
+            shutil.copyfile(source, face)
+            template = builds / "Templates/Output" / (LOBBY + ".jpg")
+            template.parent.mkdir(parents=True)
+            Image.new("RGB", (10, 10), "white").save(template)
+            game = builds / "InteractiveFiction/Projects/STORY-Lets-All-Go-to-the-Lobby/Game"
+            game.mkdir(parents=True)
+            (game / "index.html").write_text("<html>Story fixture</html>")
+
+            def fixture_payload(**kwargs):
+                path = producer._pack_payload_card_path(kwargs["repo_root"], kwargs["spec"], kwargs["safe_name"])
+                path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(kwargs["source_card_image"], path)
+                return path
+
+            boundaries = {
+                "builds_root": lambda repo: builds,
+                "_load_cinter_build_helpers": lambda: None,
+                "UCI": FixtureUCI,
+                "cinterforge_safe_uci_identifier": lambda text, length: text[:length],
+                "_safe_mtime": lambda path: Path(path).stat().st_mtime if Path(path).exists() else 0,
+                "_embed_product_svg": lambda *args: None,
+                "_write_pack_payload_card": fixture_payload,
+            }
+            with ExitStack() as stack:
+                for name, replacement in boundaries.items():
+                    stack.enter_context(patch.object(producer, name, replacement))
+                output = producer.generate_packs(root)
+            manifest = json.loads(Path(output["manifest"]).read_text())
+            self.assertEqual(manifest["count"], 1)
+            self.assertEqual(manifest["packs"][0]["content_id"], LOBBY)
+            self.assertEqual(manifest["packs"][0]["steam_app_id"], "")
+            with zipfile.ZipFile(output["zips"][0]) as archive:
+                self.assertEqual(archive.read("Play/STORY-Lets-All-Go-to-the-Lobby/index.html"),
+                                 (game / "index.html").read_bytes())
+                self.assertEqual(archive.read(f"SVG/{source.name}"), source.read_bytes())
+
+    def test_full_build_verification_is_independent_of_artwork_handoff(self):
+        from pipeline.test.assets.verify_update_assets import verify_template_selection
+
+        with tempfile.TemporaryDirectory() as tmp:
+            builds = Path(tmp)
+            source = builds / "Templates/SVG/Identifire/CONV-MAGIC.svg"
+            source.parent.mkdir(parents=True)
+            source.write_text("<svg/>")
+            (source.parent / "._retired.svg").write_text("macOS debris")
+            output = builds / "Templates/Output/CONV-MAGIC.jpg"
+            output.parent.mkdir(parents=True)
+            Image.new("RGB", (8, 8), "blue").save(output)
+            report = [{"template": source.stem, "source": str(source),
+                       "output": str(output), "status": "unchanged"}]
+            dirty = builds / "Intermediates/Dirty/Assets/dirty_targets.json"
+            dirty.parent.mkdir(parents=True)
+            dirty.write_text(json.dumps({"dirty_templates": ["CONV-SCRY"]}))
+            before = dirty.read_bytes()
+            self.assertEqual(verify_template_selection(builds, report, full_build=True), [])
+            self.assertIn("CONV-SCRY", verify_template_selection(builds, report, full_build=False)[0])
+            self.assertIn("CONV-MAGIC", verify_template_selection(builds, [], full_build=True)[0])
+            self.assertTrue(verify_template_selection(builds, report + report, full_build=True))
+            wrong = [dict(report[0], output=str(output.with_name("wrong.jpg")))]
+            self.assertTrue(verify_template_selection(builds, wrong, full_build=True))
+            self.assertEqual(before, dirty.read_bytes())
+            tasks = production.plan("test", builds)
+            self.assertIn("--full-build", tasks[0]["command"])
+
+    def test_dirty_rag_cannot_select_retired_template(self):
+        from assets import select_dirty_asset_targets as dirty
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            current = root / "current.json"
+            applied = root / "applied.json"
+            output = root / "selection.json"
+            current.write_text(json.dumps({"components": {
+                "templates": {"CONV-MAGIC": "same"},
+                "assistant_rags": {"CONV-MAGIC": "new", "CONV-SCRY": "new"},
+            }}))
+            applied.write_text(json.dumps({"components": {
+                "templates": {"CONV-MAGIC": "same", "CONV-SCRY": "old"},
+                "assistant_rags": {"CONV-MAGIC": "old", "CONV-SCRY": "old"},
+            }}))
+            args = ["select_dirty_asset_targets.py", "--repo-root", str(root),
+                    "--current", str(current), "--applied", str(applied), "--output", str(output)]
+            with patch.object(sys, "argv", args), patch.object(dirty, "pack_rows", return_value=[]), \
+                 patch.object(dirty, "mod_targets", return_value=[]):
+                self.assertEqual(dirty.main(), 0)
+            result = json.loads(output.read_text())
+            self.assertEqual(result["dirty_templates"], ["CONV-MAGIC"])
+            self.assertEqual(result["retired_templates"], ["CONV-SCRY"])
+            self.assertEqual(result["retired_rag_templates"], ["CONV-SCRY"])
+
+    def test_content_stage_and_verification_without_steam(self):
+        from pipeline.stage import stage_steam_packs
+        from pipeline.test.assets.verify_update_assets import verify_staged_products
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            builds = root / "Builds"
+            entries = []
+            for identity in ("PACK-FORGE-One", "PACK-FORGE-Two"):
+                source = builds / "Models" / identity / "Cards" / (identity + ".jpg")
+                source.parent.mkdir(parents=True)
+                Image.new("RGB", (8, 8), "blue").save(source, "JPEG")
+                entries.append({"content_id": identity, "pack_name": identity,
+                                "legacy_steam_app_id": "4921999",
+                                "payload_cards": [source.relative_to(root).as_posix()]})
+            unavailable = [{"content_id": "PACK-STORY-NotReady", "reason": "authoring"}]
+            canonical = {"count": 2, "discovered_count": 3, "packs": entries,
+                         "unavailable_packs": unavailable}
+            paths = [builds / "Intermediates/Packs/manifest.json",
+                     root / "CinterForgeWebApp/static/Code/Workspaces/Collection/cinterforge_packs.json",
+                     root / "CinterForgeWebApp/data/cinterforge_packs.json"]
+            for path in paths:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps(canonical))
+            distribution = builds / "Manifest/pack_dlc_manifest.json"
+            distribution.parent.mkdir(parents=True)
+            distribution.write_text(json.dumps({"schema": "cinterforge.pack_dlc_manifest.v1",
+                                                "packs": entries, "unavailable_packs": unavailable}))
+            with patch.object(sys, "argv", ["stage_steam_packs.py", "prepare", "--builds-root", str(builds)]), \
+                 patch.object(stage_steam_packs, "steam_install", side_effect=AssertionError("Steam lookup")):
+                stage_steam_packs.main()
+            self.assertTrue(verify_staged_products(builds, root)["ok"])
+            staged = builds / "SteamPipe/Packs/PACK-FORGE-One.jpg"
+            with staged.open("ab") as stream:
+                stream.write(b"unexpected bytes")
+            self.assertFalse(verify_staged_products(builds, root)["ok"])
+
+    def test_card_runtime_receipt_and_native_launcher(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            builds = Path(tmp)
+            for system, machine, target, arch, entry in (
+                    ('Darwin', 'arm64', 'mac', 'arm64', 'python/bin/cinter-python'),
+                    ('Linux', 'x86_64', 'linux', 'x64', 'python/bin/cinter-python'),
+                    ('Windows', 'AMD64', 'win', 'x64', 'python/python.exe')):
+                stage = builds / 'CinterForgeServer/Staged/0.1.0/Environments' / target / arch
+                stage.mkdir(parents=True)
+                archive = stage / 'RuntimeEnv.zip'
+                manifest = {'schema': 'cinterforge.python-environment.candidate.v1',
+                            'version': '0.1.0', 'profile': 'RuntimeEnv',
+                            'inputs': {'platform': target, 'arch': arch},
+                            'files': {entry: {}}, 'entrypoint': entry if target != 'win' else None}
+                with zipfile.ZipFile(archive, 'w') as bundle:
+                    bundle.writestr('manifest.json', json.dumps(manifest))
+                    bundle.writestr(entry, 'test fixture, not a Python executable')
+                receipt = {'schema': 'cinterforge.python-environment.test.v1',
+                           'version': '0.1.0', 'profile': 'RuntimeEnv',
+                           'platform': target, 'arch': arch, 'result': 'pass',
+                           'bytes': archive.stat().st_size,
+                           'archive_sha256': hashlib.sha256(archive.read_bytes()).hexdigest(),
+                           'passed_probes': ['bundled Cairo SVG']}
+                path = stage / 'RuntimeEnv.test.json'
+                path.write_text(json.dumps(receipt))
+                with patch.object(production.platform, 'system', return_value=system), \
+                     patch.object(production.platform, 'machine', return_value=machine):
+                    self.assertEqual(production.card_runtime(builds), (archive, entry))
+                    receipt['archive_sha256'] = 'wrong'
+                    path.write_text(json.dumps(receipt))
+                    with self.assertRaisesRegex(RuntimeError, 'receipt does not match'):
+                        production.card_runtime(builds)
+
+    def test_card_runtime_child_failure_cleans_scratch(self):
+        from cf.build_cinterforge.runtime import developer_runtime_bundle
+        import subprocess
+        with tempfile.TemporaryDirectory() as tmp:
+            builds = Path(tmp)
+            archive = builds / 'RuntimeEnv.zip'
+            entry = 'python/bin/cinter-python'
+            with patch.object(production, 'card_runtime', return_value=(archive, entry)), \
+                 patch.object(developer_runtime_bundle, '_safe_extract') as extract, \
+                 patch.object(production.subprocess, 'run', return_value=subprocess.CompletedProcess([], 17)) as run:
+                self.assertEqual(production.run_card_assets(builds, ['--templates-only']), 17)
+                scratch = extract.call_args.args[1]
+                self.assertEqual(run.call_args.args[0][0], str(scratch / entry))
+                self.assertIn('--templates-only', run.call_args.args[0])
+                self.assertFalse(scratch.exists())

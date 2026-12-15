@@ -160,9 +160,9 @@ def download(root, item):
 
 
 def model_installer():
-    """Load the same selection engine copied into the Creative Suite runtime."""
+    """Load the Plugins-owned metadata-first model selection engine."""
     import importlib.util
-    location = Path(__file__).resolve().parents[4] / "CinterForgeServer/cf/csRuntime/model_selection.py"
+    location = Path(__file__).resolve().parents[2] / "setup" / "models" / "model_selection.py"
     spec = importlib.util.spec_from_file_location("cinterforge_model_selection", location)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -177,7 +177,7 @@ def prepare_builtins(items):
     from cf.io.CinterIO import cinterforgeSteamAppInstallRootPath
 
     installer = model_installer()
-    destination_root = Path(cinterforgeSteamAppInstallRootPath()) / "BuiltIn"
+    destination_root = Path(cinterforgeSteamAppInstallRootPath(required=True)) / "BuiltIn"
     runtime_ids = {
         "pleias-rag-1b-f16": "pleias-rag-1b",
         "mitsua-diffusion-one": "mitsua-diffusion-one",

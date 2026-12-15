@@ -6,21 +6,6 @@ Builds/Intermediates/Cache and may be restored/published by exact fingerprint.
 """
 from __future__ import annotations
 
-import sys
-from pathlib import Path
-
-# Allow this script to be executed directly while importing shared build_cinterforge modules.
-_BUILD_CINTERFORGE_ROOT = Path(__file__).resolve().parent.parent
-if str(_BUILD_CINTERFORGE_ROOT) not in sys.path:
-    sys.path.insert(0, str(_BUILD_CINTERFORGE_ROOT))
-
-# The server root is required for the shared cinter.io filesystem authority.
-_SERVER_ROOT = Path(__file__).resolve().parents[3]
-if str(_SERVER_ROOT) not in sys.path:
-    sys.path.insert(0, str(_SERVER_ROOT))
-
-from cf.io.CinterFileIO import cinterforgeBuildsRootPath
-
 import argparse
 import hashlib
 import json
@@ -31,6 +16,13 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+
+# The cache is Plugins-owned; workspace paths and R2 transport are Server-owned.
+_SERVER_ROOT = Path(__file__).resolve().parents[4] / "CinterForgeServer"
+if str(_SERVER_ROOT) not in sys.path:
+    sys.path.insert(0, str(_SERVER_ROOT))
+
+from cf.io.CinterIO import cinterforgeBuildsRootPath, cinterforgeSourceRootPath
 
 SCHEMA = "cinterforge.generated_product_cache.v1"
 
@@ -101,7 +93,10 @@ def restore_archive(*, product: str, fingerprint: str, archive: Path, target_dir
 
 
 def _sync_script(repo_root: Path) -> Path:
-    return Path(__file__).resolve().parent.parent / "publishing/cloudflare_r2_sync.py"
+    script = cinterforgeSourceRootPath(repo_root) / "cf/build_cinterforge/publishing/cloudflare_r2_sync.py"
+    if not script.is_file():
+        raise FileNotFoundError(f"Server-owned Cloudflare R2 sync helper missing: {script}")
+    return script
 
 
 def _remote_prefix(product: str, fingerprint: str) -> str:
@@ -116,8 +111,8 @@ def _run_sync(*, repo_root: Path, mode: str, local: Path, product: str, fingerpr
                "--local", str(local), "--prefix", _remote_prefix(product, fingerprint), "--extension", ".zip", "--no-delete"]
     if allow_upload:
         command.append("--allow-upload")
-    completed = subprocess.run(command, cwd=repo_root)
-    return completed.returncode == 0
+    subprocess.run(command, cwd=repo_root, check=True)
+    return True
 
 
 def cache_archive_path(repo_root: Path, product: str, fingerprint: str) -> Path:

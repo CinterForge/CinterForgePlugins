@@ -38,7 +38,7 @@ import csv
 # my_credentials_path  = os.path.join(os.path.dirname(os.path.realpath(__file__)),"credentials.json")
 
 #Default data location - external hard drive
-from cf.build_cinterforge.registry.paths import get_paths
+from pipeline.setup.registry.paths import get_paths
 _registry_paths = get_paths()
 my_data_folder = str(_registry_paths.source_root) + os.sep
 

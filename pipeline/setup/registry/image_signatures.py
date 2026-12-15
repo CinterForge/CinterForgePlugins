@@ -4,7 +4,7 @@ import json
 import os
 from urllib.parse import unquote
 
-from cf.build_cinterforge.registry.paths import get_paths
+from pipeline.setup.registry.paths import get_paths
 
 _registry_paths = get_paths()
 UCReg_ROOT = str(_registry_paths.source_root)

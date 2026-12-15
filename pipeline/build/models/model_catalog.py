@@ -9,15 +9,15 @@ from pathlib import Path
 import sys
 
 # Direct CLI invocation must still import the canonical storage authority.
-_CINTERFORGE_SERVER_ROOT = Path(__file__).resolve().parents[3]
+_CINTERFORGE_SERVER_ROOT = Path(__file__).resolve().parents[4] / "CinterForgeServer"
 if str(_CINTERFORGE_SERVER_ROOT) not in sys.path:
     sys.path.insert(0, str(_CINTERFORGE_SERVER_ROOT))
 
-from cf.io.CinterFileIO import cinterforgeBuildsRootPath
+from cf.io.CinterIO import cinterforgeBuildsRootPath
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
-CATALOG = Path(__file__).resolve().parents[1] / "input" / "HuggingFace.csv"
+CATALOG = Path(__file__).resolve().parents[2] / "build" / "models" / "input" / "HuggingFace.csv"
 
 def read_catalog(path: Path = CATALOG) -> list[dict[str, str]]:
     with path.open(encoding="utf-8-sig", newline="") as stream:

@@ -129,6 +129,9 @@ def _topic_source_paths(root: Path, topic: str, mapping: dict[str, str]) -> list
         # Trading-card builders share the Registry-to-RAG normalization code.
         # Changes there must invalidate each owning topic fingerprint.
         paths.append(root / "registry_rag.py")
+    elif topic == "agatha":
+        from agatha.build_agatha_rag import fingerprint_inputs as agatha_inputs
+        paths.extend(agatha_inputs(repo_root))
     elif topic == "cinter":
         from repo_rag import cinter_document_roots, source_fingerprint_files
         paths.extend(source_fingerprint_files(
@@ -561,15 +564,12 @@ def build_topic(topic: str, *, root: Path, repo_root: Path, output_root: Path, d
 
     cinter_dirty = topic == "cinter" and _repo_is_dirty(repo_root.parent)
     if dirty and not force_refresh and not cinter_dirty:
-        try:
-            generated_cache = _generated_product_cache_module()
-            restored = generated_cache.try_restore(repo_root=repo_root, product=f"rag-{topic}", fingerprint=fingerprint, target_dir=out_dir)
-            if restored:
-                manifest = json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))
-                staged = _stage_runtime_rag(repo_root=repo_root, output_dir=out_dir, mapping=mapping)
-                return {"topic_id": topic, "ok": True, "restored_from_cache": True, "fingerprint": fingerprint, "record_count": manifest.get("record_count", 0), "output": str(out_dir), "staged": staged, "cache": restored}
-        except Exception as exc:
-            print(f"[RAG cache] restore miss topic={topic}: {exc}", file=sys.stderr)
+        generated_cache = _generated_product_cache_module()
+        restored = generated_cache.try_restore(repo_root=repo_root, product=f"rag-{topic}", fingerprint=fingerprint, target_dir=out_dir)
+        if restored:
+            manifest = json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))
+            staged = _stage_runtime_rag(repo_root=repo_root, output_dir=out_dir, mapping=mapping)
+            return {"topic_id": topic, "ok": True, "restored_from_cache": True, "fingerprint": fingerprint, "record_count": manifest.get("record_count", 0), "output": str(out_dir), "staged": staged, "cache": restored}
 
     if topic in {"minecraft", "craftmaster"}:
         topic_downloads = downloads_root / "craftmaster"
@@ -740,13 +740,16 @@ def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
                 flush=True,
             )
+        if not reports[-1].get("ok"):
+            print(json.dumps(reports[-1], indent=2), file=sys.stderr, flush=True)
+            break
 
     # Assistant projects own additional canonical knowledge under
     # CinterForgePlugins/Assistants/<Assistant>/Knowledge. Build every one on the
     # same RAG pass. Generated output is written only to Builds/RAG and can be
     # recreated deterministically during Setup/Update Assets.
     assistant_report = {"ok": True, "skipped": True, "reason": "selective topic setup"}
-    if not args.topics:
+    if not args.topics and all(bool(r.get("ok")) for r in reports):
         assistant_builder = root / "build_assistant_rags.py"
         assistant_completed = subprocess.run(
             [sys.executable, str(assistant_builder), "--repo-root", str(repo_root)],

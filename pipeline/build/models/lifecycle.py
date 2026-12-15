@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""CFOS-owned native model Setup/Build/Stage/Test entry point.
+"""Plugins-owned explicit model lifecycle.
 
-Model downloads and DLC input state are CFOS responsibilities, distinct from
-Plugins' model-card/adapter authoring. No Server global maintenance involved.
+BuiltIn model installation is separate from routine Card production.
 """
 from __future__ import annotations
 import argparse
@@ -14,7 +13,7 @@ import sys
 ROOT=Path(__file__).resolve().parent
 WORKSPACE=ROOT.parents[2]
 GRAPH={
- 'setup':[('builtin-models','../creativeSuite/shared/model_pipeline.py',['prepare-builtins']),('card-model','../creativeSuite/shared/model_pipeline.py',['prepare'])],
+ 'setup':[('builtin-models','model_pipeline.py',['prepare-builtins']),('card-model','model_pipeline.py',['prepare'])],
  'build':[('model-download','download_cinterforge_models_v4.py',[])],
  'stage':[('state','compute_dlc_state.py',[])],
  'test':[],

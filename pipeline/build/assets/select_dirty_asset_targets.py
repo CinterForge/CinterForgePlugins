@@ -14,17 +14,10 @@ import json
 from pathlib import Path
 from typing import Any
 
-from common.input_csv import load_csv_workbook
-
 from assets.generate_build_assets import (
-    _build_mod_template_assignment_index,
-    _find_dlc_spreadsheet,
-    _find_pack_spreadsheet,
-    _iter_dlc_items,
-    _iter_dlc_spreadsheet_items,
-    _merge_dlc_items,
-    _mod_template_psds_for_item,
-    _safe_json_load,
+    _discovered_pack_specs,
+    _discovered_model_mods,
+    build_packs_root,
     _template_id_from_template_path,
     _unique_output_path,
     build_mods_intermediates_root,
@@ -40,40 +33,22 @@ def load(path: Path) -> dict[str, Any]:
 
 
 def pack_rows(repo_root: Path) -> list[dict[str, Any]]:
-    workbook = repo_root / 'CinterForgeServer' / 'cinter' / 'build_cinterforge' / 'input' / 'CinterForge Packs - Packs.csv'
-    if not workbook.is_file():
-        return []
-    ws = load_csv_workbook('CinterForge Packs')['Packs']
-    rows = ws.iter_rows(values_only=True)
-    headers = [str(v or '').strip() for v in next(rows)]
-    index = {name: i for i, name in enumerate(headers)}
-    result = []
-    for row in rows:
-        if not row:
-            continue
-        def get(name: str, default=''):
-            i = index.get(name)
-            return row[i] if i is not None and i < len(row) else default
-        if not bool(get('enabled', False)):
-            continue
-        try:
-            cards = json.loads(get('Cards', '[]') or '[]')
-        except (TypeError, json.JSONDecodeError):
-            cards = []
-        card_path = str(get('Card Path', '') or '').strip()
-        if card_path:
-            result.append({'stem': Path(card_path).stem, 'cards': {str(v) for v in cards}})
-    return result
-
+    """Use the same enabled product definitions and child ownership as Build."""
+    return [
+        {"stem": spec["content_id"],
+         "cards": set(spec["cards"]) | {spec["template"]},
+         "card_path": build_packs_root(repo_root) / f"{spec['content_id']}.jpg"}
+        for spec in _discovered_pack_specs(repo_root) if not spec["unavailable_reason"]
+    ]
 
 
 def pack_card_matches_dirty_template(card_id: str, dirty_templates: set[str]) -> bool:
     """Return whether one Pack card identity is owned by a dirty template.
 
     Most Pack card IDs equal their authored template ID. Source routing is a
-    deliberate family: one authored PSD such as ``SOURCE-Timestamp`` supplies
+    deliberate family: one authored SVG such as ``SOURCE-Timestamp`` supplies
     runtime/source identities such as ``SOURCE-Timestamp-Image`` and
-    ``SOURCE-Timestamp-3D``. A change to the family PSD must therefore dirty a
+    ``SOURCE-Timestamp-3D``. A change to the family SVG must therefore dirty a
     Pack containing any of those routed identities.
     """
     card = str(card_id or '').strip()
@@ -88,40 +63,21 @@ def pack_card_matches_dirty_template(card_id: str, dirty_templates: set[str]) ->
 
 
 def mod_targets(repo_root: Path) -> list[dict[str, Any]]:
-    """Resolve enabled spreadsheet-backed MOD outputs exactly as generation does."""
-    spreadsheet = _find_dlc_spreadsheet(repo_root)
-    if not spreadsheet:
-        return []
-
-    manifest = repo_root / 'CinterForgeServer' / 'cinter' / 'build_cinterforge' / 'dlc' / 'cinterforge_dlcs.json'
-    json_items: list[dict[str, Any]] = []
-    if manifest.is_file():
-        json_items = _iter_dlc_items(_safe_json_load(manifest))
-    spreadsheet_items = _iter_dlc_spreadsheet_items(spreadsheet)
-    items = _merge_dlc_items(json_items, spreadsheet_items)
-
-    assignment_index = _build_mod_template_assignment_index(repo_root, _find_pack_spreadsheet(repo_root))
-    assigned: list[tuple[dict[str, Any], Path]] = []
-    for item in items:
-        psds = _mod_template_psds_for_item(repo_root, item, assignment_index)
-        for psd in psds:
-            assigned_item = dict(item)
-            if len(psds) > 1:
-                assigned_item['_mod_template_output_suffix'] = _template_id_from_template_path(psd)
-            assigned.append((assigned_item, psd))
+    """Resolve model installer faces from the same source as Build."""
+    assigned, _catalog = _discovered_model_mods(repo_root)
 
     mods_root = build_mods_root(repo_root)
     intermediates_root = build_mods_intermediates_root(repo_root)
     used_names: set[str] = set()
     result: list[dict[str, Any]] = []
-    for index, (item, psd) in enumerate(assigned, start=1):
+    for index, (item, svg) in enumerate(assigned, start=1):
         display_name = str(item.get('name') or item.get('id') or f'MOD {index}').strip()
         suffix = str(item.get('_mod_template_output_suffix') or '').strip()
         card_stem = f'{display_name} - {suffix}' if suffix else display_name
         card_path = _unique_output_path(mods_root, card_stem, '.jpg', used_names)
         result.append({
             'stem': card_path.stem,
-            'template_id': _template_id_from_template_path(psd),
+            'template_id': _template_id_from_template_path(svg),
             'card_path': card_path,
             'json_path': intermediates_root / f'{card_path.stem}.json',
         })
@@ -167,11 +123,15 @@ def main() -> int:
     applied_assistant_rags = ac.get('assistant_rags') if isinstance(ac.get('assistant_rags'), dict) else {}
     retired_rag_templates = sorted(
         name for name in applied_assistant_rags
-        if name not in current_assistant_rags and name not in excluded_templates
+        if (name not in current_assistant_rags or name not in current_templates)
+        and name not in excluded_templates
     )
+    # Old conversation plugin IDs may outlive their SVG faces. A RAG change
+    # can select only a currently authored template, never a retired identity.
     dirty_templates.update(
         name for name in current_assistant_rags
-        if current_assistant_rags.get(name) != applied_assistant_rags.get(name)
+        if name in current_templates
+        and current_assistant_rags.get(name) != applied_assistant_rags.get(name)
         and name not in excluded_templates
     )
 
@@ -196,23 +156,18 @@ def main() -> int:
 
     rows = pack_rows(repo_root)
     selected_packs: set[str] = set()
-    # Artwork dirtiness is driven by authored/template inputs, not by the mtime
-    # or hash of generate_build_assets.py itself.  Treating any generator edit
-    # (or any aggregate workbook edit) as "all Pack artwork changed" creates a
-    # permanent catch-22: a packaging-only code change selects every historical
-    # Pack and one stale source path blocks unrelated Update Artwork work.
-    # The browser-side item fingerprint already detects per-Pack metadata/row
-    # changes; this semantic selector only needs to fan out changed templates.
-    if args.force_all or not ac:
+    # Build is the only producer. Catalog or generator changes invalidate
+    # current products; ordinary template edits fan out by ownership.
+    if args.force_all or definitions_changed or generator_changed or not ac:
         selected_packs.update(row['stem'] for row in rows)
     else:
         for row in rows:
-            if any(pack_card_matches_dirty_template(card_id, dirty_templates) for card_id in row['cards']):
+            if not row['card_path'].is_file() or any(pack_card_matches_dirty_template(card_id, dirty_templates) for card_id in row['cards']):
                 selected_packs.add(row['stem'])
 
     resolved_mods = mod_targets(repo_root)
     selected_mods: set[str] = set()
-    if args.force_all or dlc_changed or not ac:
+    if args.force_all or dlc_changed or definitions_changed or generator_changed or not ac:
         selected_mods.update(target['stem'] for target in resolved_mods)
     else:
         for target in resolved_mods:
@@ -229,10 +184,12 @@ def main() -> int:
         selected_packs.update(row['stem'] for row in rows)
 
     items: dict[str, Any] = {}
-    for stem in sorted(selected_mods):
-        items[f'mod:{stem}'] = {'item': {'target_card_path': f'repo:Builds/Intermediates/UpdateArtwork/ModMasters/{stem}.jpg'}}
-    for stem in sorted(selected_packs):
-        items[f'pack:{stem}'] = {'item': {'target_card_path': f'repo:Builds/Intermediates/UpdateArtwork/PackMasters/{stem}.jpg'}}
+    for target in resolved_mods:
+        if target['stem'] in selected_mods:
+            items[f"mod:{target['stem']}"] = {'item': {'target_card_path': f"repo:{target['card_path'].relative_to(repo_root).as_posix()}"}}
+    for row in rows:
+        if row['stem'] in selected_packs:
+            items[f"pack:{row['stem']}"] = {'item': {'target_card_path': f"repo:{row['card_path'].relative_to(repo_root).as_posix()}"}}
 
     payload = {
         'schema': 'cinterforge.asset.dirty_targets.v1',

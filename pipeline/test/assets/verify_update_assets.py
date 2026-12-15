@@ -59,20 +59,19 @@ def verify_staged_products(builds_root: Path, repo_root: Path) -> dict:
         errors.append("Pack distribution manifest has no entries")
         dlc_packs = []
 
-    def identities(entries: list, label: str) -> set[tuple[str, str]]:
-        seen: set[tuple[str, str]] = set()
+    def identities(entries: list, label: str) -> set[str]:
+        seen = set()
         for entry in entries:
             if not isinstance(entry, dict):
                 errors.append(f"{label} has a non-object Pack entry")
                 continue
-            name = str(entry.get("pack_name") or "").strip()
-            app_id = str(entry.get("steam_app_id") or "").strip()
-            if not name:
-                errors.append(f"{label} has a Pack without pack_name")
+            identity = str(entry.get("content_id") or "")
+            if not re.fullmatch(r"PACK-[A-Za-z0-9][A-Za-z0-9_-]*", identity):
+                errors.append(f"{label} has invalid content ID: {identity!r}")
                 continue
-            key = (app_id, name.casefold())
+            key = identity.casefold()
             if key in seen:
-                errors.append(f"{label} has duplicate Pack identity: {name} ({app_id})")
+                errors.append(f"{label} has duplicate content ID: {identity}")
             seen.add(key)
         return seen
 
@@ -89,17 +88,24 @@ def verify_staged_products(builds_root: Path, repo_root: Path) -> dict:
     if canonical and canonical.get("count") != len(packs):
         errors.append("Canonical Pack manifest count differs from discovered entries")
 
-    def payload_index(entries: list) -> dict[tuple[str, str], list[str]]:
+    def payload_index(entries: list) -> dict[str, list[str]]:
         return {
-            (str(row.get("steam_app_id") or "").strip(), str(row.get("pack_name") or "").strip().casefold()):
-                sorted(str(card) for card in (row.get("payload_cards") or []))
-            for row in entries if isinstance(row, dict) and row.get("pack_name")
+            str(row["content_id"]).casefold(): sorted(str(card) for card in (row.get("payload_cards") or []))
+            for row in entries if isinstance(row, dict) and row.get("content_id")
         }
 
     source_payloads = payload_index(packs)
     for identity, payloads in payload_index(dlc_packs).items():
         if identity in source_payloads and payloads != source_payloads[identity]:
             errors.append(f"Stale Pack payload mapping between Collection and Distribution: {identity}")
+
+    unavailable = canonical.get("unavailable_packs", [])
+    if unavailable != dlc.get("unavailable_packs", []):
+        errors.append("Unavailable Pack inventory differs between Collection and distribution")
+    unavailable_ids = {str(row.get("content_id", "")).casefold() for row in unavailable}
+    if (discovered_ids & unavailable_ids or
+            canonical.get("discovered_count") != len(discovered_ids) + len(unavailable_ids)):
+        errors.append("Pack discovery count or availability status is inconsistent")
 
     staged = builds_root / "SteamPipe/Packs"
     expected_names: set[str] = set()
@@ -112,6 +118,8 @@ def verify_staged_products(builds_root: Path, repo_root: Path) -> dict:
             continue
         for source in payloads:
             name = Path(str(source)).name
+            if name != f"{entry.get('content_id')}.jpg":
+                errors.append(f"Payload filename does not match Pack content ID: {name}")
             if not name.lower().endswith(".jpg") or not name:
                 errors.append(f"Invalid Pack payload filename: {source!r}")
                 continue
@@ -123,6 +131,16 @@ def verify_staged_products(builds_root: Path, repo_root: Path) -> dict:
                 errors.append(f"Staged Pack card missing: {path}")
             elif path.stat().st_size < 4 or path.open("rb").read(3) != b"\xff\xd8\xff":
                 errors.append(f"Staged Pack card is not a JPEG: {path}")
+            else:
+                original = Path(str(source).removeprefix("repo:"))
+                if not original.is_absolute():
+                    original = builds_root / str(original).removeprefix("Builds/")
+                if not original.is_file():
+                    errors.append(f"Original Pack payload is missing: {original}")
+                else:
+                    with original.open("rb") as a, path.open("rb") as b:
+                        if hashlib.file_digest(a, "sha256").digest() != hashlib.file_digest(b, "sha256").digest():
+                            errors.append(f"Staged Pack payload differs from Build output: {path}")
     if staged.is_dir():
         actual_names = {path.name for path in staged.glob("*.jpg") if path.is_file()}
         if extra := actual_names - expected_names:
@@ -135,11 +153,82 @@ def verify_staged_products(builds_root: Path, repo_root: Path) -> dict:
         "ok": not errors,
         "packs_checked": len(discovered_ids),
         "cards_checked": len(expected_names),
+        "unavailable_packs": unavailable,
         "errors": errors,
     }
 
 
-def verify(builds_root: Path) -> dict:
+def _authored_svg_paths(svg_root: Path):
+    """Use the same authored-file boundary as canonical SVG generation."""
+    for path in sorted(svg_root.rglob("*.svg")):
+        if path.is_file() and not any(
+            part.startswith(".") or part == "__MACOSX"
+            for part in path.relative_to(svg_root).parts
+        ):
+            yield path
+
+
+def verify_template_selection(builds_root: Path, templates: list, *, full_build: bool) -> list[str]:
+    """Verify the selection contract belonging to this invocation.
+
+    A full Plugins Build owns every current SVG and never consumes a legacy
+    Update Artwork selection. An explicitly selective run retains the strict
+    requirement to account for each requested template.
+    """
+    errors: list[str] = []
+    if full_build:
+        svg_root = builds_root / "Templates/SVG"
+        output_root = builds_root / "Templates/Output"
+        expected: dict[str, Path] = {}
+        for source in _authored_svg_paths(svg_root):
+            key = source.stem.casefold()
+            if key in expected:
+                errors.append(f"Duplicate canonical SVG identity: {expected[key]} and {source}")
+            expected[key] = source
+        if not expected:
+            errors.append(f"No canonical SVG templates found: {svg_root}")
+        seen: set[str] = set()
+        for item in templates:
+            if not isinstance(item, dict):
+                errors.append("Malformed template generation record")
+                continue
+            name = str(item.get("template", ""))
+            key = name.casefold()
+            if key in seen:
+                errors.append(f"Duplicate template generation record: {name}")
+            seen.add(key)
+            source = expected.get(key)
+            if source is None:
+                errors.append(f"Generation report contains noncanonical template: {name}")
+                continue
+            if Path(item.get("source") or "").resolve() != source.resolve():
+                errors.append(f"Template {name}: generation report source does not match canonical SVG {source}")
+            output = output_root / f"{source.stem}.jpg"
+            if Path(item.get("output") or "").resolve() != output.resolve():
+                errors.append(f"Template {name}: generation report output does not match {output}")
+        missing = sorted(expected[key].stem for key in expected.keys() - seen)
+        if missing:
+            errors.append(f"Canonical templates absent from full generation report: {missing}")
+        return errors
+
+    dirty_file = builds_root / "Intermediates/Dirty/Assets/dirty_targets.json"
+    if not dirty_file.is_file():
+        return errors
+    try:
+        dirty = json.loads(dirty_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        return [f"Cannot parse {dirty_file}: {error}"]
+    requested = dirty.get("dirty_templates") if isinstance(dirty, dict) else None
+    if not isinstance(requested, list) or not all(isinstance(name, str) for name in requested):
+        return [f"Dirty target report has invalid dirty_templates: {dirty_file}"]
+    selected = {str(item.get("template", "")).casefold() for item in templates if isinstance(item, dict)}
+    missing = sorted(name for name in requested if name.casefold() not in selected)
+    if missing:
+        errors.append(f"Dirty templates absent from generation report: {missing}")
+    return errors
+
+
+def verify(builds_root: Path, *, full_build: bool = False) -> dict:
     errors = []
     warnings = []
     templates = []
@@ -147,8 +236,6 @@ def verify(builds_root: Path) -> dict:
     inspections = {"directories": [], "svg": [], "cards": [], "archives": [], "model_ownership": {}, "card_content": []}
     template_report = builds_root / "Templates/Manifest/template_generation_report.json"
     validation_report = builds_root / "Templates/Manifest/template_validation_report.json"
-    dirty_file = builds_root / "Intermediates/Dirty/Assets/dirty_targets.json"
-
     def load(path: Path):
         if not path.is_file():
             errors.append(f"Required report missing: {path}")
@@ -161,12 +248,6 @@ def verify(builds_root: Path) -> dict:
 
     generation = load(template_report)
     validation = load(validation_report)
-    # A clean incremental run does not create a dirty-target selection file.
-    # Verification of finished products is mandatory regardless of that state.
-    dirty = load(dirty_file) if dirty_file.is_file() else None
-    if dirty is None and not dirty_file.is_file():
-        warnings.append("Clean-run verification: no dirty-target selection report; checking finished products")
-
     if isinstance(generation, dict):
         templates = generation.get("templates", [])
         if not isinstance(templates, list):
@@ -200,13 +281,12 @@ def verify(builds_root: Path) -> dict:
         else:
             svg_names = {
                 path.stem.casefold()
-                for path in svg_root.rglob("*.svg")
-                if path.is_file() and not path.name.startswith("._")
+                for path in _authored_svg_paths(svg_root)
             }
             output_files = {
                 path.stem.casefold(): path
                 for path in output_root.glob("*.jpg")
-                if path.is_file()
+                if path.is_file() and not path.name.startswith(".")
             }
             unmatched = sorted(
                 str(path)
@@ -222,15 +302,8 @@ def verify(builds_root: Path) -> dict:
                     + ", ".join(unmatched)
                 )
 
-    if isinstance(dirty, dict):
-        requested = dirty.get("dirty_templates", [])
-        if not isinstance(requested, list):
-            errors.append("Dirty target report has invalid dirty_templates")
-        elif isinstance(generation, dict):
-            selected = {str(item.get("template", "")).casefold() for item in templates if isinstance(item, dict)}
-            missing = sorted(name for name in requested if str(name).casefold() not in selected)
-            if missing:
-                errors.append(f"Dirty templates absent from generation report: {missing}")
+    if isinstance(generation, dict):
+        errors.extend(verify_template_selection(builds_root, templates, full_build=full_build))
 
     # Pack metadata is produced beside each Pack ZIP. Validate every declared
     # intermediate, including unchanged archives reused by this incremental run.
@@ -276,7 +349,10 @@ def verify(builds_root: Path) -> dict:
         if directory.is_dir():
             counts = Counter()
             for file in directory.rglob("*"):
-                if not file.is_file() or file.is_symlink():
+                if not file.is_file() or file.is_symlink() or any(
+                    part.startswith(".") or part == "__MACOSX"
+                    for part in file.relative_to(directory).parts
+                ):
                     continue
                 record["files"] += 1
                 record["bytes"] += file.stat().st_size
@@ -288,7 +364,7 @@ def verify(builds_root: Path) -> dict:
     if not svg_root.is_dir():
         errors.append(f"Canonical SVG directory missing: {svg_root}")
     else:
-        for path in sorted(svg_root.rglob("*.svg")):
+        for path in _authored_svg_paths(svg_root):
             item = {"path": str(path.relative_to(builds_root)), "bytes": path.stat().st_size}
             try:
                 document = ET.parse(path)
@@ -315,7 +391,10 @@ def verify(builds_root: Path) -> dict:
         if not directory.is_dir():
             continue
         for path in sorted(directory.rglob("*.jpg")):
-            if path in seen or path.is_symlink():
+            if path in seen or path.is_symlink() or any(
+                part.startswith(".") or part == "__MACOSX"
+                for part in path.relative_to(directory).parts
+            ):
                 continue
             seen.add(path)
             item = {"path": str(path.relative_to(builds_root)), "bytes": path.stat().st_size}
@@ -585,6 +664,7 @@ def verify(builds_root: Path) -> dict:
     return {
         "schema": "cinterforge.update-assets-verification.v1",
         "ok": not errors,
+        "verification_scope": "full-build" if full_build else "selected-artwork",
         "templates_checked": len(templates),
         "packs_checked": len(packs),
         "packs": packs,
@@ -598,14 +678,23 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--builds-root", type=Path, required=True)
     parser.add_argument("--repo-root", type=Path, help="CinterForge source checkout (required for --staged-only)")
-    parser.add_argument("--staged-only", action="store_true", help="Verify the fast Design-to-Collection/Steam handoff only")
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument("--staged-only", action="store_true", help="Verify the staged Collection Pack handoff only")
+    scope.add_argument("--full-build", action="store_true", help="Verify every canonical SVG from a full Plugins Build; independent of artwork selections")
     args = parser.parse_args()
     if args.staged_only:
         if args.repo_root is None:
             parser.error("--staged-only requires --repo-root")
         result = verify_staged_products(args.builds_root.resolve(), args.repo_root.resolve())
     else:
-        result = verify(args.builds_root.resolve())
+        result = verify(args.builds_root.resolve(), full_build=args.full_build)
+        if args.repo_root is not None:
+            staged = verify_staged_products(args.builds_root.resolve(), args.repo_root.resolve())
+            result["staged_products"] = staged
+            result["errors"].extend(staged["errors"])
+            result["ok"] = result["ok"] and staged["ok"]
+            for item in staged.get("unavailable_packs", []):
+                result["warnings"].append(f"Unavailable Pack: {item['content_id']}: {item['reason']}")
     destination = args.builds_root / "Intermediates/UpdateAssets/asset_verification_report.json"
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
