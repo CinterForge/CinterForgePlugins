@@ -139,8 +139,10 @@ def _iter_distribution_files(pack: Path):
     IFPlayer authoring/session output and can contain CodeWorkspace/Project views
     back into the repository, so it must be pruned before traversal.
     """
-    ignored_directories = {'__pycache__', '.pytest_cache', '__MACOSX'}
-    ignored_files = {'.DS_Store'}
+    # Git directories and worktree pointer files are checkout metadata, not
+    # portable authored Project content. Keep the actual checked-out source.
+    ignored_directories = {'__pycache__', '.pytest_cache', '__MACOSX', '.git'}
+    ignored_files = {'.DS_Store', '.git'}
 
     for current_root, directory_names, file_names in os.walk(pack, topdown=True):
         current = Path(current_root)
@@ -321,7 +323,7 @@ def build(root,starter_root,output_root,catalog_path=None):
             # The previous Series packager removed Play entirely, which is why a
             # clean builder received only the small Source/Data/Project shell.
             def ignore_series_generated(path, names):
-                ignored = set(shutil.ignore_patterns('__pycache__', '*.pyc', '.DS_Store')(path, names))
+                ignored = set(shutil.ignore_patterns('__pycache__', '*.pyc', '.DS_Store', '.git')(path, names))
                 # Runtime/ is an IFPlayer-generated authoring/session workspace.
                 # It can contain Runtime/CodeWorkspace/Project pointing/copying back
                 # into the project/repository, so packaging it recursively re-enters

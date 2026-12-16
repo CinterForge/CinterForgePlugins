@@ -939,8 +939,21 @@ assert sync_authored_thumbnails(workspace, projects) == [project / 'thumbnail.pn
 assert (project / 'thumbnail.png').read_bytes() == b'original artwork'
 starter = builds / 'Starter'; starter.mkdir(parents=True)
 out = builds / 'Packs'
+repository = project / 'Source/Repository/fixture'
+(repository / '.git').mkdir(parents=True)
+(repository / '.git/index').write_bytes(b'local checkout metadata')
+(repository / 'story.inf').write_text('authored source')
+worktree = repository.parent / 'worktree'
+worktree.mkdir()
+(worktree / '.git').write_text('gitdir: local-only')
 first = build_if_story_pack_bundle.build(projects, starter, out)
 build_if_story_pack_bundle.validate_bundle(out)
+import tarfile
+with tarfile.open(out / 'STORY-Fixture.tar.gz') as archive:
+    members = archive.getnames()
+    assert not any('.git' in Path(name).parts for name in members)
+    assert 'STORY-Fixture/Source/Repository/fixture/story.inf' in members
+(repository / '.git/index').write_bytes(b'changed checkout metadata')
 second = build_if_story_pack_bundle.build(projects, starter, out)
 assert first['archives'][0]['sha256'] == second['archives'][0]['sha256']
 (project / 'Game/Story/story.json').write_text('{"changed":true}')
