@@ -154,7 +154,7 @@ class CinterModelCatalogTest(unittest.TestCase):
         tasks = production.plan("setup", WORKSPACE / "Builds")
         card = next(task for task in tasks if task["name"] == "card-model")
         self.assertTrue(card["exists"])
-        self.assertEqual(card["command"][2:], ["prepare", "--builds", str(WORKSPACE / "Builds")])
+        self.assertEqual(card["command"][2:], ["prepare-catalog", "--builds", str(WORKSPACE / "Builds")])
         self.assertNotIn("prepare-builtins", [arg for task in tasks for arg in task["command"]])
         explicit = model_lifecycle.plan("setup", WORKSPACE / "Builds")
         self.assertTrue(all(Path(task["path"]).is_file() for task in explicit))

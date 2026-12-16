@@ -344,6 +344,45 @@ def test(repo: Path, builds: Path, *, scope: str = 'all') -> dict:
     return {'schema': SCHEMA, 'verified_packs': len(observed), 'verified_review_rags': review_rags}
 
 
+# UCReg is maintainer-only and has its own Python environment. No part of
+# ordinary Plugins Setup or a consumer install provisions these packages.
+UCREG_REQUIREMENTS = (
+    'requests==2.32.3', 'openpyxl==3.1.5', 'dload==0.6',
+    'Pillow==11.3.0', 'piexif==1.1.2', 'pygltflib==1.16.2',
+    'pytesseract==0.3.10', 'numpy==2.2.6', 'scipy==1.15.3',
+    'pandas==2.2.3', 'boto3==1.40.0',
+)
+
+
+def run_ucreg(phase: str, repo: Path, builds: Path) -> None:
+    import os
+
+    environment = os.environ.copy()
+    environment['CINTER_BUILDS_ROOT'] = str(builds)
+    root = builds / 'Dependencies/Python/UCReg'
+    python = root / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
+    phases = ('setup', 'build', 'stage', 'test', 'publish') if phase == 'all' else (phase,)
+    for step in phases:
+        if step == 'setup':
+            if not python.is_file():
+                root.parent.mkdir(parents=True, exist_ok=True)
+                subprocess.run([sys.executable, '-m', 'venv', str(root)], check=True)
+            # Install only when a declared dependency is absent or differs.
+            probe = ('from importlib.metadata import version; import sys; '
+                     'assert all(version(n) == v for n, v in '
+                     '(r.split("==", 1) for r in sys.argv[1:]))')
+            if subprocess.run([str(python), '-c', probe, *UCREG_REQUIREMENTS],
+                              capture_output=True).returncode:
+                subprocess.run([str(python), '-m', 'pip', 'install',
+                                '--disable-pip-version-check', '--no-input',
+                                *UCREG_REQUIREMENTS], check=True)
+            subprocess.run([str(python), '-m', 'pip', 'check'], check=True)
+        if not python.is_file():
+            raise RuntimeError(f'UCReg environment missing: {python}; run ./Cinter setup UCReg')
+        subprocess.run([str(python), '-m', 'pipeline.setup.registry.create_registry',
+                        '--lifecycle-phase', step], cwd=repo, env=environment, check=True)
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     # Accept the shared full-lifecycle spelling as well as the existing
@@ -352,7 +391,7 @@ def main(argv: list[str] | None = None) -> int:
         argv[1:3] = ['publish']
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('phase', choices=('setup', 'build', 'stage', 'test', 'publish', 'all'))
-    parser.add_argument('product', choices=('plugins', 'models', 'all', 'publish'))
+    parser.add_argument('product', choices=('plugins', 'models', 'all', 'publish', 'UCReg'))
     parser.add_argument('channel', nargs='?', choices=('internal', 'beta'))
     parser.add_argument('--repo-root', type=Path, default=Path(__file__).resolve().parent)
     parser.add_argument('--builds', type=Path)
@@ -365,6 +404,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     repo = args.repo_root.resolve()
     builds = (args.builds or repo.parent / 'Builds').resolve()
+    if args.product == 'UCReg':
+        if args.channel or args.dry_run or args.rag_topics or args.scope != 'all':
+            parser.error('UCReg has an independent live lifecycle without distribution channels')
+        run_ucreg(args.phase, repo, builds)
+        return 0
     if args.rag_topics and (args.phase != 'setup' or args.scope != 'all'):
         parser.error('--rag-topics requires setup --scope all')
     if args.channel and args.scope != 'all':
@@ -373,7 +417,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.product != 'publish' or not args.channel or args.dry_run:
             parser.error('use all all publish internal|beta')
         # Run the owning Setup graph before consuming its outputs. Existing
-        # producers decide whether acquisition, Registry, RAG and the Cinter
+        # producers decide whether acquisition, RAG and the Cinter
         # Card model need preparation; optional BuiltIn models remain separate.
         for phase in ('setup', 'build', 'stage', 'test'):
             result = globals()[phase](repo, builds, scope=args.scope)
@@ -403,7 +447,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.product == 'models':
         if args.rag_topics:
             parser.error('--rag-topics is for plugins, not models')
-        from pipeline.setup.models.lifecycle import execute as execute_models
+        from pipeline.build.models.lifecycle import execute as execute_models
         result = execute_models(args.phase, builds, dry_run=args.dry_run)
         print(f'[Plugins models {args.phase}] {json.dumps(result, sort_keys=True)}', flush=True)
         return 0

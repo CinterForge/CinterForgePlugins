@@ -11,14 +11,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import time
 from pathlib import Path
 
 SCHEMA = "cinterforge.huggingface-subset.v1"
-
-
-def token() -> str | None:
-    return os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN") or None
 
 
 def main() -> int:
@@ -31,8 +26,12 @@ def main() -> int:
     parser.add_argument("--min-files", type=int, default=1)
     parser.add_argument("--max-workers", type=int, default=1)
     parser.add_argument("--marker", default="cinterforge_source.json")
+    parser.add_argument("--record-repo-files", action="store_true", help="Record the pinned repository file inventory without downloading its assets")
     args = parser.parse_args()
 
+    # Select ordinary HTTPS before huggingface_hub reads its environment.
+    # Public dataset installs must not request Xet read tokens per file.
+    os.environ["HF_HUB_DISABLE_XET"] = "1"
     try:
         from huggingface_hub import HfApi, snapshot_download
     except Exception as exc:
@@ -43,7 +42,7 @@ def main() -> int:
 
     destination = Path(args.local_dir).expanduser().resolve()
     destination.mkdir(parents=True, exist_ok=True)
-    auth = token()
+    auth = False  # Public source acquisition, even if a login is cached.
 
     resolved = args.revision
     # Resolve a moving branch exactly once. Pinned commits never need this API call.
@@ -59,43 +58,15 @@ def main() -> int:
     if args.allow:
         print(f"[huggingface-snapshot] allow={','.join(args.allow)}", flush=True)
 
-    last_exc: Exception | None = None
-    for attempt in range(1, 6):
-        try:
-            snapshot_download(
-                repo_id=args.repo_id,
-                repo_type=args.repo_type,
-                revision=resolved,
-                local_dir=str(destination),
-                allow_patterns=args.allow or None,
-                token=auth,
-                max_workers=max(1, args.max_workers),
-            )
-            materialized_now = []
-            for pattern in args.allow or ["**/*"]:
-                materialized_now.extend(p for p in destination.glob(pattern) if p.is_file())
-            materialized_now = sorted(set(materialized_now))
-            if len(materialized_now) < args.min_files:
-                raise RuntimeError(
-                    f"partial snapshot: {len(materialized_now)} matching files materialized; "
-                    f"expected at least {args.min_files}"
-                )
-            last_exc = None
-            break
-        except KeyboardInterrupt:
-            raise
-        except Exception as exc:
-            last_exc = exc
-            if attempt == 5:
-                break
-            delay = min(60, 5 * (2 ** (attempt - 1)))
-            print(
-                f"[huggingface-snapshot] acquisition retry in {delay}s ({attempt}/5): {exc}",
-                flush=True,
-            )
-            time.sleep(delay)
-    if last_exc is not None:
-        raise SystemExit(f"[huggingface-snapshot] ERROR: snapshot acquisition failed: {last_exc}")
+    snapshot_download(
+        repo_id=args.repo_id,
+        repo_type=args.repo_type,
+        revision=resolved,
+        local_dir=str(destination),
+        allow_patterns=args.allow or None,
+        token=auth,
+        max_workers=max(1, args.max_workers),
+    )
 
     materialized = []
     for pattern in args.allow or ["**/*"]:
@@ -107,6 +78,10 @@ def main() -> int:
             f"[huggingface-snapshot] ERROR: only {len(materialized)} matching files materialized; "
             f"expected at least {args.min_files}"
         )
+
+    if args.record_repo_files:
+        files = HfApi(token=auth).list_repo_files(repo_id=args.repo_id, repo_type=args.repo_type, revision=resolved)
+        (destination / "cinterforge_repo_files.json").write_text(json.dumps(sorted(files)) + "\n", encoding="utf-8")
 
     marker = destination / args.marker
     marker.write_text(

@@ -223,11 +223,97 @@ def prepare_builtins(items):
         print(f"[models] BuiltIn ready: {model_id} -> {folder}", flush=True)
 
 
+def catalog_model_folder(builds: Path, item: dict) -> Path:
+    if item['Precision']:
+        return builds / 'Packs/Built/Catalog/pleias-rag-1b' / item['Precision']
+    return prepared(builds, item)
+
+
+def catalog_model_files(builds: Path, item: dict) -> dict[str, Path]:
+    """Read the exact acquired model closure, never a cache or arbitrary tree."""
+    folder = catalog_model_folder(builds, item)
+    manifest = folder / 'cinterforge-model.json'
+    if not manifest.is_file():
+        raise RuntimeError(f'Model acquisition receipt missing: {manifest}')
+    receipt = json.loads(manifest.read_text(encoding='utf-8'))
+    if item['Precision']:
+        if receipt.get('filename') != item['File Name'] or receipt.get('precision') != item['Precision']:
+            raise RuntimeError(f'Incorrect GGUF receipt: {manifest}')
+        files = {receipt['filename']: receipt['size']}
+    else:
+        files = receipt.get('sizes')
+        if not isinstance(files, dict) or not files:
+            raise RuntimeError(f'Incomplete model acquisition receipt: {manifest}')
+    result = {}
+    for name, size in sorted(files.items()):
+        parts = name.split('/')
+        if any(not part or part.startswith('.') or part == '__MACOSX' or '\\' in part or ':' in part for part in parts):
+            raise RuntimeError(f'Unsafe model member: {name}')
+        source = folder.joinpath(*parts)
+        if (not source.is_file() or not source.resolve().is_relative_to(folder.resolve())
+                or type(size) is not int or size <= 0 or source.stat().st_size != size):
+            raise RuntimeError(f'Missing or incomplete model member: {source}')
+        result[name] = source
+    if not any(Path(name).suffix.lower() in ('.gguf', '.safetensors', '.onnx', '.pth', '.pt', '.bin') for name in result):
+        raise RuntimeError(f'No inference weights in {manifest}')
+    return {**result, 'cinterforge-model.json': manifest}
+
+
+def prepare_catalog(builds: Path) -> None:
+    """Acquire the actual standalone model products, independent of Cinter Card embedding."""
+    installer = model_installer()
+    for item in entries():
+        if item['Precision']:
+            download_gguf(builds, item)
+        elif item['Download Mode'] == 'repository':
+            folder = catalog_model_folder(builds, item)
+            plan = installer.inspect(item['HuggingFace Repo'], item['Revision'] or None)
+            installer.install(plan, folder)
+        else:
+            folder = catalog_model_folder(builds, item)
+            filename = item['File Name']
+            if not filename or Path(filename).name != filename:
+                raise RuntimeError(f'Unsafe model filename: {filename}')
+            target = folder / filename
+            manifest = folder / 'cinterforge-model.json'
+            url = item['Original Download URL']
+            old = json.loads(manifest.read_text(encoding='utf-8')) if manifest.is_file() else {}
+            if old.get('source') == url and old.get('sizes') == {filename: target.stat().st_size if target.is_file() else 0} and target.is_file() and target.stat().st_size > 0:
+                catalog_model_files(builds, item)
+                continue
+            folder.mkdir(parents=True, exist_ok=True)
+            temporary = target.with_suffix(target.suffix + '.part')
+            try:
+                with urlopen(Request(url, headers={'User-Agent': 'CinterForge/1.0'}), timeout=120) as response, temporary.open('wb') as output:
+                    if 'text/html' in response.headers.get('Content-Type', '').lower():
+                        raise RuntimeError(f'HTML returned instead of weights for {item["ID"]}')
+                    expected = response.headers.get('Content-Length')
+                    shutil.copyfileobj(response, output, 1024 * 1024)
+                size = temporary.stat().st_size
+                if size <= 0 or (expected and size != int(expected)):
+                    raise RuntimeError(f'Incomplete model download: {filename}')
+                temporary.replace(target)
+                manifest.write_text(json.dumps({'id': item['ID'], 'source': url,
+                                                'sizes': {filename: size}, 'files': [filename],
+                                                'bytes': size, 'license': item['License']}, indent=2) + '\n')
+            finally:
+                temporary.unlink(missing_ok=True)
+        catalog_model_files(builds, item)
+        print(f'[models] Catalog payload ready: {item["ID"]}', flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=("prepare", "prepare-builtins"))
+    parser.add_argument("mode", choices=("prepare", "prepare-builtins", "prepare-catalog", "test-catalog"))
     parser.add_argument("--builds", required=True, type=Path)
     args = parser.parse_args()
+    if args.mode == "prepare-catalog":
+        prepare_catalog(args.builds)
+        return
+    if args.mode == "test-catalog":
+        for item in entries():
+            catalog_model_files(args.builds, item)
+        return
     if args.mode == "prepare-builtins":
         prepare_builtins(entries())
         return

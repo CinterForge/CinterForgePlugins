@@ -71,6 +71,14 @@ def install(plan: dict, destination: Path) -> dict:
     from huggingface_hub import snapshot_download
     destination.mkdir(parents=True, exist_ok=True)
     print(f"[models] {plan['repo_id']} {plan['format']}: {len(plan['files'])} files, {plan['bytes']:,} bytes -> {destination}", flush=True)
+    manifest = destination / 'cinterforge-model.json'
+    if manifest.is_file():
+        previous = json.loads(manifest.read_text(encoding='utf-8'))
+        if all(previous.get(key) == value for key, value in plan.items()) and all(
+                (destination / name).is_file() and (destination / name).stat().st_size == size
+                for name, size in plan['sizes'].items()):
+            print(f'[models] unchanged: {destination}', flush=True)
+            return plan
     snapshot_download(repo_id=plan['repo_id'], revision=plan['sha'],
                       allow_patterns=plan['files'], local_dir=str(destination))
     for name, size in plan['sizes'].items():

@@ -30,20 +30,20 @@ WORKSPACE = REPO.parent
 # command. Native CFOS, Converter, Steam and WebApp production is NOT invoked here.
 GRAPH: dict[str, tuple[tuple[str, str, tuple[str, ...]], ...]] = {
     'setup': (
+        ('database-dependencies', '../CinterForgeConverter/build.py', ('setup-databases',)),
         ('assistant-source', 'pipeline/setup/external/external_assistant_sources.py', ('--repo-root', '{workspace}')),
         ('template-source', 'pipeline/setup/external/external_template_sources.py', ('--repo-root', '{workspace}')),
         ('acquisition', 'pipeline/setup/acquisition/run_acquisition.py', ('--repo-root', '{workspace}')),
         # Creative Suite source-provider catalog generation is deferred with
         # the remaining Suite tools. Its authored CSV is retained; no shipping
         # Pack or RAG producer consumes the retired data_sources.json output.
-        ('registry', 'pipeline/setup/registry/create_registry.py', ('--no-upload', 'True')),
         ('assistant-rags', 'RAG/build_assistant_rags.py', ('--repo-root', '{workspace}')),
-        ('topic-rags', 'RAG/build_all_rags.py', ('--repo-root', '{workspace}', '--output-root', '{builds}/Intermediates/RAG')),
-        # Only Q4 is required for the loaded Cinter Card. The much larger
-        # BuiltIn inference models remain an explicit model installation target.
-        ('card-model', 'pipeline/build/models/model_pipeline.py', ('prepare', '--builds', '{builds}')),
+        ('topic-rags', 'RAG/build_all_rags.py', ('--repo-root', '{workspace}', '--output-root', '{builds}/Intermediates/RAG', '--skip-registry-topics')),
+        # Preserve the loaded Cinter Card Q4 source and prepare standalone model products.
+        ('card-model', 'pipeline/build/models/model_pipeline.py', ('prepare-catalog', '--builds', '{builds}')),
     ),
     'build': (
+        ('database-products', '../CinterForgeConverter/build.py', ('databases', '--builds', '{builds}')),
         ('if-project-products', 'Tools/InteractiveFiction/build_projects.py', ('build', '--builds', '{builds}')),
         # The canonical generator owns SVG template rendering and its per-template
         # fingerprints. The old PSD adapter invoked it twice, and the separate
@@ -55,11 +55,15 @@ GRAPH: dict[str, tuple[tuple[str, str, tuple[str, ...]], ...]] = {
     'stage': (
         ('if-project-stage', 'Tools/InteractiveFiction/build_projects.py', ('stage', '--builds', '{builds}')),
         ('pack-payloads', 'pipeline/stage/stage_steam_packs.py', ('prepare', '--builds-root', '{builds}')),
+        ('installer-products', 'pipeline/payloads.py', ('stage', '--builds', '{builds}')),
     ),
     'test': (
+        ('database-validation', '../CinterForgeConverter/build.py', ('test-databases', '--builds', '{builds}')),
+        ('model-validation', 'pipeline/build/models/model_pipeline.py', ('test-catalog', '--builds', '{builds}')),
         ('if-project-test', 'Tools/InteractiveFiction/build_projects.py', ('test', '--builds', '{builds}')),
         ('asset-validation', 'pipeline/test/assets/verify_update_assets.py',
          ('--builds-root', '{builds}', '--repo-root', '{workspace}', '--full-build')),
+        ('installer-validation', 'pipeline/payloads.py', ('test', '--builds', '{builds}')),
     ),
 }
 
@@ -88,7 +92,7 @@ def plan(phase: str, builds: Path, topics: tuple[str, ...] = ()) -> list[dict]:
             argv.extend(['--topics', *topics])
         executable = 'bash' if source.suffix == '.sh' else sys.executable
         runtime = 'Server RuntimeEnv' if name == 'card-and-pack-assets' or name.startswith('if-project-') else 'host'
-        result.append({'name': name, 'source': relative, 'owner': 'CinterForgePlugins',
+        result.append({'name': name, 'source': relative, 'owner': 'CinterForgeConverter' if name.startswith('database-') else 'CinterForgePlugins',
                        'phase': phase, 'exists': source.is_file(), 'runtime': runtime,
                        'command': [executable, str(source), *argv]})
     return result

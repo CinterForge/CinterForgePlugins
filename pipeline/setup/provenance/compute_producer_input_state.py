@@ -145,14 +145,6 @@ def rag_state(repo_root: Path) -> dict[str, object]:
     from repo_rag import cinter_document_roots
     for doc_root in cinter_document_roots(repo_root):
         paths.extend(iter_tree(doc_root) or [])
-    from cf.io.CinterIO import cinterforgeRegistryOutputPath
-    output = cinterforgeRegistryOutputPath(repo_root)
-    registry_inputs = [
-        output / 'WIZCST' / 'ScryfallCompact.jsonl',
-        output / 'KONAMI' / 'YuGiOhCompact.jsonl',
-        output / 'POKEMN' / 'PokemonCompact.jsonl',
-    ]
-    digest, count = digest_paths(repo_root, [*paths, *registry_inputs])
     # The RAG topic CSV is the current authoritative topic catalog.  The
     # retired AssistantProjects.json and per-project Assistant.json manifests
     # are not part of the current plugin architecture.
@@ -172,7 +164,8 @@ def rag_state(repo_root: Path) -> dict[str, object]:
             raise RuntimeError(f'RAG topic catalog contains a row without topic_id: {catalog}')
         if topic in required_topics:
             raise RuntimeError(f'Duplicate RAG topic in catalog: {topic}')
-        required_topics.add(topic)
+        if topic not in {"magic", "yugioh", "pokemon"}:
+            required_topics.add(topic)
 
     # Rembrandt is built separately by the Assistant RAG orchestrator; the
     # retired Hero builder is intentionally not a required producer.
@@ -185,7 +178,7 @@ def rag_state(repo_root: Path) -> dict[str, object]:
             output_file = output_root / filename
             if not output_file.is_file():
                 missing.append(str(output_file))
-    digest, count = digest_paths(repo_root, [*paths, *registry_inputs, catalog])
+    digest, count = digest_paths(repo_root, paths)
     return {
         'schema': 'cinterforge.producer.rag-input-state.v2',
         'digest': digest,

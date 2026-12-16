@@ -135,24 +135,9 @@ def main() -> int:
         and name not in excluded_templates
     )
 
-    current_registry_digest = cc.get('registry_manifest_digest')
-    applied_registry_digest = ac.get('registry_manifest_digest')
-    if current_registry_digest is not None and applied_registry_digest is not None:
-        registry_changed = current_registry_digest != applied_registry_digest
-    elif current_registry_digest is not None and applied_registry_digest is None:
-        # State-format migration: the previous successful asset build already used
-        # the current registry outputs.  Establish the stable digest without forcing
-        # all UCREG templates dirty once merely because the state schema improved.
-        registry_changed = False
-    else:
-        registry_changed = cc.get('registry') != ac.get('registry')
     dlc_changed = cc.get('dlc') != ac.get('dlc')
     definitions_changed = cc.get('pack_definitions') != ac.get('pack_definitions')
     generator_changed = cc.get('generator') != ac.get('generator')
-
-    # Registry data is embedded by the publisher-specific UCREG templates.
-    if registry_changed:
-        dirty_templates.update(name for name in current_templates if name.startswith('UCREG-'))
 
     rows = pack_rows(repo_root)
     selected_packs: set[str] = set()
@@ -197,7 +182,6 @@ def main() -> int:
         'retired_templates': retired_templates,
         'retired_rag_templates': retired_rag_templates,
         'excluded_templates': sorted(excluded_templates),
-        'registry_changed': registry_changed,
         'dlc_changed': dlc_changed,
         'pack_definitions_changed': definitions_changed,
         'generator_changed': generator_changed,

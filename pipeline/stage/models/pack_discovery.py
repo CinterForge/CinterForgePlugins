@@ -134,7 +134,8 @@ def discover_svg_products(svg_root: Path, projects_root: Path) -> list[dict]:
                 publisher = ("magic",)
             prefix = "CONV-" if pack.mode == "BREWERY" else "UCREG-"
             membership = [card.stem for card in cards if card.stem.startswith(prefix)
-                          and _words(card.stem.removeprefix(prefix)) == publisher]
+                          and (publisher == ("identifire",)
+                               or _words(card.stem.removeprefix(prefix)) == publisher)]
         elif owner.name == "Lagomorph":
             # The authored Games manifest still declares both titles authoring.
             unavailable = "Lagomorph game delivery is not release-ready"

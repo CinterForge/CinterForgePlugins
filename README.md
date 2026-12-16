@@ -1,4 +1,14 @@
 # CinterForgePlugins
+
+**Plan checkpoint: December 16, 2026 (Drop 83 delivered; Drop 84 unfinished).** The target contracts below supersede conflicting older design text. They are not release certification. Current native evidence: Terminal compiled on macOS; Stories published; Plugins built, staged and tested before R2 publication failed; Assets sync conflict, UCReg separation, end-to-end Plugins publication and installed Terminal launch remain open. Do not publish or expose unfinished features as available.
+
+### Independent UCReg lifecycle (planned; candidate not accepted)
+
+Run from `CinterForgePlugins`: `./Cinter setup UCReg`, `./Cinter build UCReg`, `./Cinter stage UCReg`, `./Cinter test UCReg`, `./Cinter publish UCReg`, or `./Cinter all UCReg`. The source warehouse `Builds/Registry/UCReg` and Registry inputs remain private. Publish only reviewed, validated public artifacts from `Builds/Registry/Output` through the existing live Registry destination; preserve the existing manifest, ZIP/index and public consumer contracts. No Registry files in private Content distribution, standard Plugins distribution, Terminal or Installer Card payloads. Registry-related Magic, Pokémon and Yu-Gi-Oh! RAG production must be opt-in with explicit inputs. Kevin must be able to run the entire ordinary Plugins lifecycle without `Builds/Registry`, with no implicit Registry downloads. Identifire is Coming Soon; when released, its authorized Packs install required Registry data on demand. Existing local Registry data is not deleted. Do not run the new UCReg commands against Drop 83 as though already implemented.
+
+### Prepared indexes, models and Installer Cards
+
+Plugins drives Converter's nine provider index producers (PD12M, Objaverse, Polyhaven, Openclipart, Heroicons, Lucide, Kenney, Incompetech, Mixamo) and their tests. Publish the prepared SQLite files independently, with verified version, size and hash records, subject to rights review. A single Installer Card identifies each provider and its prepared index; no second Card or embedded index. Mixamo indexes repository metadata only, with pinned asset references; never publish or bulk-acquire FBX/GLB assets for indexing. Selected source assets are acquired directly on demand. Cinter ships its existing Pleias Q4 brain for immediate offline use. Forge's AI Control Plugin manages catalog-driven creative models (Mitsua Diffusion One, Depth Anything V2, RealESRGAN, RemBG and future models) using shared install/uninstall/update/verify infrastructure and direct anonymous source acquisition. Do not distribute Forge weights through Cloudflare. No standalone Mitsua installer artwork required. Maintain local model acquisition acceptance; no interactive sign-in or fabricated products. Prepared-index publication is implemented in delivered Drops 81–82 but live acceptance and end-user installer dispatch remain open.
 CinterForge Desktop Plugins
 
 ## SVG product faces
@@ -28,17 +38,14 @@ the actual discovery contract before the full Plugins lifecycle is accepted.
 Setup no longer invokes the missing Creative Suite `build_data_sources.py`.
 The authored source-provider list `pipeline/setup/dataSources/data_sources.csv`
 is retained for the later Creative Suite phase. It is not the Pack catalog.
-Required acquisition, Registry and RAG producers remain in Setup; Registry
-imports its moved provider modules from Plugins and uses Server's shared I/O
-for sibling Builds paths. The lifecycle still stops on producer failure and
+Required non-Registry acquisition and RAG producers remain in Setup. Registry uses its independent planned UCReg lifecycle and shared Server I/O. The lifecycle still stops on producer failure and
 prints the exact missing producer path. No Registry data is reset or replaced.
 
 Registry scheduled-update logs are written to the native application root
 `Logs/CinterForgePlugins/Registry/registry_cron.log`; reinstall an existing
 scheduled job to activate the updated command. Minecraft RAG datagen captures
 Java console output under `Logs/CinterForgePlugins/RAG/Minecraft`, not Builds.
-Private content sync includes the complete Registry and RAG data trees, but
-not their historical operational logs.
+Target private content sync includes RAG but excludes the entire Registry tree; operational logs are excluded.
 
 RAG generated-product caches use Server's shared
 `cf/build_cinterforge/publishing/cloudflare_r2_sync.py` transport. A successful
@@ -104,11 +111,10 @@ Run the full owner lifecycle with the tested Server RuntimeEnv:
 ```
 
 This runs Setup, Build, Stage, Test, Publish in that order and stops on the
-first failure. Setup runs the existing source acquisition, Registry/card
-Database preparation, Assistant and topic RAG preparation, and required
-Pleias Q4 Card model preparation. Each producer retains its existing reuse
-checks; optional BuiltIn model installation remains a separate target.
-Registry preparation does not upload the Registry or force image downloads.
+first failure. Ordinary Setup must run non-Registry acquisition and RAG preparation, database dependency setup, and local model acceptance preparation (including the existing Cinter Q4 Card model). Registry is not a prerequisite. Build and
+Test prepare and verify the nine provider indexes. Prepared SQLite indexes are independent published objects; source assets and creative model weights are not distribution payloads. Each producer retains its existing
+reuse checks.
+Registry preparation is separate from ordinary Plugins Setup.
 The existing SVG/product discovery is authoritative; no retired Pack
 or DLC spreadsheets are required. Every available Pack is checked against its
 exact archive member inventory, metadata and child content hashes, including
@@ -125,6 +131,15 @@ under `CinterForgePlugins/Distribution/<channel>/Native/`. Immutable verified
 SHA-256 objects are reused. Unchanged manifests are not uploaded. Browser FAQ
 approval metadata is included; there is no separate Browser Pack distribution.
 Raw RAG review files, standalone model packages and Registry datasets are excluded.
+
+Prepared provider indexes are independent Cloudflare objects referenced by a
+single Installer Card. Publish includes SQLite indexes, not source datasets,
+Mixamo animations, character models or Forge model weights. Forge AI Control
+uses direct model acquisition definitions; Cinter retains its embedded Q4.
+The `prepared-indexes` distribution records provide checksums and sizes for
+prepared databases. Developer Setup restores indexes and Cards; Catalog sync
+copies only faces. User-facing install/uninstall dispatch is separate runtime
+integration. Full maintainer acquisition and validation remain mandatory.
 
 Receive/update published products on another developer machine:
 

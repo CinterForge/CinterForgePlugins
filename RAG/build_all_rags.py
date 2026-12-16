@@ -662,7 +662,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--minecraft-version", default="26.2")
     parser.add_argument("--force-refresh", action="store_true", help="Force every configured RAG source to be reacquired and rebuilt.")
     parser.add_argument("--topics", nargs="+", help="Build only the selected catalog RAG topics; other topic state is preserved; assistant refresh is omitted for selective builds.")
-    parser.add_argument("--skip-registry-topics", action="store_true", help="Preserve existing Magic/Yu-Gi-Oh!/Pokémon corpora when the private Registry producer dataset is unavailable.")
+    parser.add_argument("--skip-registry-topics", action="store_true", help="Defer Magic/Yu-Gi-Oh!/Pokémon corpora to independent UCReg preparation.")
     args = parser.parse_args(argv)
     repo_root = args.repo_root.resolve()
     output_root = args.output_root.resolve()
@@ -681,34 +681,11 @@ def main(argv: list[str] | None = None) -> int:
         raise RuntimeError(f"Unknown RAG topic(s); not present in {CATALOG_WORKBOOK}: {unknown_topics}")
     reports: list[dict[str, object]] = []
     registry_topics = {"magic", "yugioh", "pokemon"}
+    if args.skip_registry_topics and args.topics and registry_topics.intersection(args.topics):
+        raise RuntimeError("Registry topics require separate UCReg preparation; run their explicit RAG producer after UCReg")
     for topic in selected_topics:
         if args.skip_registry_topics and topic in registry_topics:
-            out_dir = output_root / topic
-            if not _runtime_outputs_complete(out_dir):
-                reports.append({
-                    "topic_id": topic,
-                    "ok": False,
-                    "skipped": True,
-                    "reason": "Registry source unavailable and no existing/published corpus is installed",
-                    "output": str(out_dir),
-                })
-                continue
-            mapping = catalog[topic]
-            try:
-                manifest = json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))
-                staged = _stage_runtime_rag(repo_root=repo_root, output_dir=out_dir, mapping=mapping)
-                reports.append({
-                    "topic_id": topic,
-                    "ok": True,
-                    "skipped": True,
-                    "reason": "Registry source unavailable; preserved existing/published corpus",
-                    "record_count": manifest.get("record_count", 0),
-                    "output": str(out_dir),
-                    "staged": staged,
-                })
-                print(f"[build_all_rags] SKIPPED {topic}: Registry source unavailable; preserved existing/published corpus", flush=True)
-            except Exception as exc:
-                reports.append({"topic_id": topic, "ok": False, "skipped": True, "reason": str(exc), "output": str(out_dir)})
+            print(f"[build_all_rags] DEFERRED {topic}: independent UCReg topic", flush=True)
             continue
         try:
             reports.append(

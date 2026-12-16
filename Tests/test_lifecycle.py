@@ -36,6 +36,84 @@ class PluginsLifecycleTests(unittest.TestCase):
         self.faq('CONV-CINTER', 'public-review', 'starter-not-reviewed-against-rag')
         self.faq('CONV-HOPE', 'internal', 'starter-not-reviewed-against-rag')
 
+    def test_public_snapshot_uses_https_without_credentials_and_propagates_failure(self):
+        from types import ModuleType
+        from pipeline.setup.models import huggingface_snapshot_subset as snapshot
+
+        hub = ModuleType('huggingface_hub')
+        destination = self.builds / 'source'
+        args = ['snapshot', '--repo-id', 'example/public', '--revision', 'a' * 40,
+                '--local-dir', str(destination), '--allow', '*.fbx']
+
+        def download(**kwargs):
+            self.assertEqual(os.environ['HF_HUB_DISABLE_XET'], '1')
+            self.assertIs(kwargs['token'], False)
+            self.assertEqual(kwargs['max_workers'], 1)
+            (destination / 'motion.fbx').write_bytes(b'fixture')
+
+        hub.HfApi = mock.Mock()
+        hub.snapshot_download = mock.Mock(side_effect=download)
+        with (mock.patch.dict(sys.modules, {'huggingface_hub': hub}),
+              mock.patch.dict(os.environ, {'HF_TOKEN': 'unused', 'HF_HUB_DISABLE_XET': '0'}),
+              mock.patch.object(sys, 'argv', args)):
+            self.assertEqual(snapshot.main(), 0)
+            hub.snapshot_download.assert_called_once()
+            hub.HfApi.assert_not_called()
+            marker = destination / 'cinterforge_source.json'
+            self.assertTrue(marker.is_file())
+            marker.unlink()
+            hub.snapshot_download.reset_mock(side_effect=True)
+            hub.snapshot_download.side_effect = RuntimeError('HTTP 429')
+            with self.assertRaisesRegex(RuntimeError, 'HTTP 429'):
+                snapshot.main()
+            hub.snapshot_download.assert_called_once()
+            self.assertFalse(marker.exists())
+
+    def test_mixamo_metadata_only_index(self):
+        from types import ModuleType
+        from pipeline.setup.models import huggingface_snapshot_subset as snapshot
+
+        checkout = self.builds / 'mixamo-metadata'
+        animations = [f'animation_motion/Walk_{i}.fbx' for i in range(2001)]
+        characters = [f'character_refined_glb/Character_{i}.glb' for i in range(51)]
+        revision = 'b' * 40
+        hub = ModuleType('huggingface_hub')
+        hub.HfApi = mock.Mock()
+        hub.HfApi.return_value.list_repo_files.return_value = animations + characters
+
+        def download(**kwargs):
+            self.assertIs(kwargs['token'], False)
+            self.assertEqual(set(kwargs['allow_patterns']), {
+                'characters.csv', 'animation_motion_frames.json', 'animation_motion_prompts.json'})
+            (checkout / 'characters.csv').write_text('name,uuid,file,bone_count,covers_animation_rig\n' + ''.join(
+                f'Character {i},char-{i},Character_{i}.fbx,65,true\n' for i in range(51)))
+            (checkout / 'animation_motion_frames.json').write_text(json.dumps({'Walk_0': 120}))
+            (checkout / 'animation_motion_prompts.json').write_text(json.dumps({'Walk_0': 'Walking forward'}))
+
+        hub.snapshot_download = mock.Mock(side_effect=download)
+        args = ['snapshot', '--repo-id', 'Linzhan/Mixamo-Animations-Characters',
+                '--revision', revision, '--local-dir', str(checkout), '--record-repo-files',
+                '--allow', 'characters.csv', '--allow', 'animation_motion_frames.json',
+                '--allow', 'animation_motion_prompts.json', '--min-files', '3']
+        with mock.patch.dict(sys.modules, {'huggingface_hub': hub}), mock.patch.object(sys, 'argv', args):
+            self.assertEqual(snapshot.main(), 0)
+        hub.HfApi.return_value.list_repo_files.assert_called_once_with(
+            repo_id='Linzhan/Mixamo-Animations-Characters', repo_type='dataset', revision=revision)
+        path = Path(__file__).resolve().parents[2] / 'CinterForgeConverter/build/data/indexing/build_mixamo_index.py'
+        spec = importlib.util.spec_from_file_location('mixamo_metadata_index', path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        output = self.builds / 'Databases/MixamoSearch/mixamo_index.db'
+        module.build(output, checkout, False)
+        self.assertEqual(module.ready(output, checkout), (True, 2001, 51, revision))
+        import sqlite3
+        with sqlite3.connect(output) as db:
+            self.assertEqual(db.execute('SELECT file,frames FROM animations WHERE motion_id=?', ('Walk_0',)).fetchone(), ('animation_motion/Walk_0.fbx', 120))
+            self.assertEqual(db.execute('SELECT file FROM characters WHERE character_id=?', ('char-0',)).fetchone()[0], characters[0])
+            self.assertIsNone(db.execute("SELECT value FROM meta WHERE key='asset_root'").fetchone())
+        self.assertFalse(list(checkout.rglob('*.fbx')))
+        self.assertFalse(list(checkout.rglob('*.glb')))
+
     def test_external_source_status_is_intermediate_not_root_manifest(self):
         # This test exercises status output, not the RuntimeEnv imaging imports.
         from types import ModuleType
@@ -76,6 +154,11 @@ class PluginsLifecycleTests(unittest.TestCase):
         return lifecycle.test(self.repo, self.builds, scope='browser')
 
     def native_publish_fixture(self):
+        # These legacy transport tests isolate the Card-only publication slice.
+        from pipeline import payloads
+        patch = mock.patch.object(payloads, 'tested', return_value={'files': [], 'installers': [], 'models': {}, 'databases': {}, 'models_without_artwork': []})
+        patch.start()
+        self.addCleanup(patch.stop)
         identity = 'PACK-Test'
         payload = f'Packs/Built/{identity}/Cards/{identity}.jpg'
         files = {
@@ -114,6 +197,106 @@ class PluginsLifecycleTests(unittest.TestCase):
         for path, data in records.items():
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps(data))
+
+    def test_prepared_database_and_direct_model_publication(self):
+        from pipeline import payloads, publish
+        import sqlite3
+        self.run_all()
+        self.native_publish_fixture()
+        owner = Path(__file__).resolve().parents[1]
+        for name in payloads.converter_sources(owner).values():
+            target = self.builds / 'Databases' / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with sqlite3.connect(target) as db:
+                db.execute('CREATE TABLE assets(id INTEGER PRIMARY KEY)')
+                db.execute('INSERT INTO assets VALUES (1)')
+        for model in payloads.model_pipeline.entries():
+            folder = payloads.model_pipeline.catalog_model_folder(self.builds, model)
+            folder.mkdir(parents=True, exist_ok=True)
+            filename = model['File Name'] if model['Precision'] or model['Download Mode'] == 'file' else 'model.safetensors'
+            content = b'test fixture only; not real weights'
+            (folder / filename).write_bytes(content)
+            receipt = {'filename': filename, 'precision': model['Precision'], 'size': len(content)} if model['Precision'] else {'sizes': {filename: len(content)}}
+            (folder / 'cinterforge-model.json').write_text(json.dumps(receipt))
+        generation = self.builds / 'Templates/Manifest/template_generation_report.json'
+        report = json.loads(generation.read_text())
+        for svg in (owner.parent / 'Builds/Templates/SVG').rglob('INSTALL-*.svg'):
+            if not svg.stem.startswith(('INSTALL-DB-', 'INSTALL-Mod-', 'INSTALL-WebApp-', 'INSTALL-App-')):
+                continue
+            staged = self.builds / 'Templates/SVG' / svg.name
+            shutil.copyfile(svg, staged)
+            output = self.builds / 'Templates/Output' / (svg.stem + '.jpg')
+            face = self.builds / 'Templates/Installers' / output.name
+            output.write_bytes(b'\xff\xd8\xfftemplate')
+            face.write_bytes(b'\xff\xd8\xffface')
+            report['templates'].append({'template': svg.stem, 'source': str(staged), 'output': str(output), 'status': 'generated'})
+        generation.write_text(json.dumps(report))
+        # Use the real installer inventory instead of the Card-only fixture stub.
+        result = payloads.stage(owner, self.builds)
+        self.assertEqual(len(result['databases']), 9)
+        self.assertEqual(len(result['models']), 7)
+        self.assertEqual(sum(row['payload_kind'] == 'feature' for row in result['installers']), 7)
+        self.assertTrue(all(not row['payload_files'] for row in result['installers'] if row['payload_kind'] == 'feature'))
+        payloads.test(owner, self.builds)
+        r2, objects = self.fake_publish_transport()
+        with mock.patch.object(payloads, 'tested', return_value=result), mock.patch.object(publish, '_transport', return_value=r2):
+            publish.publish(self.repo, self.builds, channel='beta', scope='all')
+            manifest = json.loads(objects['CinterForgePlugins/Distribution/beta/Native/manifest.json'])
+            self.assertEqual(manifest['catalog']['third_party_delivery'], 'prepared-indexes')
+            self.assertEqual(manifest['catalog']['models'], {})
+            self.assertEqual(manifest['catalog']['databases'], result['databases'])
+            direct = [row for row in manifest['catalog']['installers'] if row.get('acquisition') == 'direct']
+            forge = manifest['catalog']['forge_models']
+            self.assertEqual(set(forge), {key for key in result['models'] if not key.startswith('pleias-')})
+            self.assertIn('mitsua-diffusion-one', forge)
+            self.assertEqual(len(direct), sum(row['payload_kind'] == 'model' and not row['model_id'].startswith('pleias-') for row in result['installers']))
+            self.assertTrue(all(row['owner'] == 'cinter' and row['built_in']
+                                for row in manifest['catalog']['installers']
+                                if row.get('model_id', '').startswith('pleias-')))
+            self.assertTrue(all(not row['payload_files'] and row['install_size_bytes'] > 0 for row in direct))
+            self.assertIn({'kind': 'database', 'id': 'mixamo'}, [row['installer'] for row in manifest['catalog']['installers'] if row.get('acquisition') == 'prepared'])
+            self.assertFalse(any('/Models/' in key or key.endswith(('.fbx', '.glb')) for key in objects))
+            self.assertEqual(sum(key.endswith('.db') for key in objects), 9)
+            from cf.io.CinterPluginCatalog import distribution_records
+            invalid = json.loads(json.dumps(manifest))
+            invalid['catalog']['collection'][next(i for i, row in enumerate(invalid['catalog']['collection']) if row.get('acquisition') == 'direct')]['installer']['id'] = '../escape'
+            with self.assertRaisesRegex(RuntimeError, 'Invalid direct installer'):
+                distribution_records(invalid)
+            # Clean Setup consumes Cards, never provider data.
+            recipient = self.root / 'RecipientBuilds'
+            publish.install(self.repo, recipient, channel='beta', scope='all')
+            for record in result['files']:
+                target = payloads.source_path(recipient, record['path'])
+                self.assertEqual(target.exists(), record['path'].startswith('Databases/'))
+            # A previous raw-distribution receipt must not cause Setup to
+            # delete local databases/models when switching to direct acquisition.
+            old = json.loads(json.dumps(manifest))
+            old['catalog'].pop('third_party_delivery')
+            old['catalog'].pop('forge_models')
+            old['catalog'].update(models=result['models'], databases=result['databases'],
+                                  installers=result['installers'])
+            old['catalog']['collection'] = [row for row in old['catalog']['collection'] if row.get('payload_kind') not in ('database', 'model')] + [row for row in result['installers'] if row['payload_kind'] in ('database', 'model')]
+            for record in result['files']:
+                if record['path'] not in {entry['path'] for entry in old['files']}:
+                    old['files'].append(dict(record, key=f'CinterForgePlugins/Distribution/beta/Native/Objects/{record["sha256"]}/{record["path"]}'))
+                target = payloads.source_path(recipient, record['path'])
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(payloads.source_path(self.builds, record['path']), target)
+            receipt = recipient / 'Intermediates/Plugins/Setup/Native-manifest.json'
+            receipt.write_text(json.dumps(old))
+            publish.install(self.repo, recipient, channel='beta', scope='all')
+            for record in result['files']:
+                self.assertEqual(payloads.digest(payloads.source_path(recipient, record['path'])), record['sha256'])
+            # The current direct manifest cannot be used to smuggle raw files.
+            invalid = json.loads(json.dumps(manifest))
+            invalid['files'].append(old['files'][-1])
+            with self.assertRaisesRegex(RuntimeError, 'must not distribute model weights'):
+                distribution_records(invalid)
+            self.assertEqual(publish.install(self.repo, recipient, channel='beta', scope='all')['downloaded_objects'], 0)
+        raw = payloads.source_path(self.builds, result['files'][0]['path'])
+        raw.write_bytes(raw.read_bytes() + b'corruption')
+        with self.assertRaisesRegex(RuntimeError, 'Stage is stale|incomplete'):
+            payloads.test(owner, self.builds)
 
     def fake_publish_transport(self):
         objects = {}
@@ -580,18 +763,22 @@ class OwnerCutoverTest(unittest.TestCase):
         tasks = production.plan('setup', WORKSPACE / 'Builds')
         self.assertNotIn('data-sources', [task['name'] for task in tasks])
         self.assertEqual([task['name'] for task in tasks], [
-            'assistant-source', 'template-source', 'acquisition', 'registry',
+            'database-dependencies', 'assistant-source', 'template-source', 'acquisition',
             'assistant-rags', 'topic-rags', 'card-model',
         ])
-        self.assertIn('--no-upload', tasks[3]['command'])
-        self.assertIn('prepare', tasks[-1]['command'])
+        self.assertIn('--skip-registry-topics', tasks[5]['command'])
+        self.assertEqual(tasks[0]['owner'], 'CinterForgeConverter')
+        self.assertEqual(tasks[0]['command'][2], 'setup-databases')
+        self.assertIn('prepare-catalog', tasks[-1]['command'])
         self.assertNotIn('prepare-builtins', tasks[-1]['command'])
         self.assertTrue((PLUGIN_ROOT / 'pipeline/setup/dataSources/data_sources.csv').is_file())
 
     def test_build_calls_canonical_asset_owner_once_without_nested_setup(self):
         production = load_production()
         tasks = production.plan('build', WORKSPACE / 'Builds')
-        self.assertEqual([task['name'] for task in tasks], ['if-project-products', 'card-and-pack-assets'])
+        self.assertEqual([task['name'] for task in tasks], ['database-products', 'if-project-products', 'card-and-pack-assets'])
+        self.assertEqual(tasks[0]['owner'], 'CinterForgeConverter')
+        tasks = tasks[1:]
         self.assertEqual(tasks[0]['runtime'], 'Server RuntimeEnv')
         self.assertEqual(tasks[0]['command'][2], 'build')
         self.assertIn('Tools/InteractiveFiction/build_projects.py', tasks[0]['source'])
@@ -605,7 +792,8 @@ class OwnerCutoverTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             builds = Path(tmp)
             archive = builds / 'RuntimeEnv.zip'
-            with mock.patch.object(production, 'card_runtime', return_value=(archive, 'python/bin/cinter-python')), \
+            with mock.patch.object(production.subprocess, 'run', return_value=mock.Mock(returncode=0)), \
+                 mock.patch.object(production, 'card_runtime', return_value=(archive, 'python/bin/cinter-python')), \
                  mock.patch.object(production, '_extract_runtime') as extract, \
                  mock.patch.object(production, '_run_runtime_task', return_value=23) as run:
                 with self.assertRaisesRegex(RuntimeError, "if-project-products.*23"):
@@ -621,7 +809,8 @@ class OwnerCutoverTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             builds = Path(tmp)
             archive = builds / 'RuntimeEnv.zip'
-            with mock.patch.object(production, 'card_runtime', return_value=(archive, 'python/bin/cinter-python')), \
+            with mock.patch.object(production.subprocess, 'run', return_value=mock.Mock(returncode=0)), \
+                 mock.patch.object(production, 'card_runtime', return_value=(archive, 'python/bin/cinter-python')), \
                  mock.patch.object(production, '_extract_runtime') as extract, \
                  mock.patch.object(production, '_run_runtime_task', return_value=0) as run:
                 result = production.execute('build', builds)

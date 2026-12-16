@@ -130,23 +130,30 @@ class SvgProductPipelineTest(unittest.TestCase):
              patch.object(producer, "_find_dlc_spreadsheet", side_effect=AssertionError("retired DLC catalog")):
             specs = producer._discovered_pack_specs(WORKSPACE)
             by_id = {spec["content_id"]: spec for spec in specs}
-            self.assertEqual(len(specs), 29)
-            self.assertEqual(len(by_id), 29)
+            self.assertEqual(len(specs), 28)
+            self.assertEqual(len(by_id), len(specs))
             self.assertEqual(by_id["PACK-STORY-Welcome-To-The-Lobby"]["cards"],
                              ["STORY-Lets-All-Go-to-the-Lobby"])
             self.assertEqual(by_id["PACK-BREWERY-Magic-The-Gathering-Assistant"]["cards"], ["CONV-MAGIC"])
             self.assertEqual(by_id["PACK-IDENTIFIRE-Magic-The-Gathering"]["cards"], ["UCREG-MAGIC"])
+            self.assertEqual(by_id["PACK-IDENTIFIRE-Identifire"]["cards"],
+                             ["UCREG-MAGIC", "UCREG-POKEMON", "UCREG-YUGIOH"])
+            for spec in specs:
+                if spec["kind"] in {"BREWERY", "IDENTIFIRE"}:
+                    self.assertTrue(spec["cards"])
+                    self.assertFalse(spec["unavailable_reason"])
             self.assertTrue(by_id["PACK-STORY-Candlewood-Manor"]["unavailable_reason"])
             self.assertEqual(by_id["PACK-COLLECTION-Lagomorph-1"]["legacy_steam_app_id"],
                              by_id["PACK-STORY-Lagomorph-2"]["legacy_steam_app_id"])
             self.assertEqual(by_id["PACK-STORY-CraftMaster-University"]["legacy_steam_app_id"], "")
-            self.assertEqual(len(dirty.pack_rows(WORKSPACE)), 25)
+            self.assertEqual(len(dirty.pack_rows(WORKSPACE)),
+                             sum(not spec["unavailable_reason"] for spec in specs))
             assignments, catalog = producer._discovered_model_mods(WORKSPACE)
             self.assertEqual(len(assignments), 6)
             self.assertEqual(len(dirty.mod_targets(WORKSPACE)), 6)
             self.assertEqual(catalog.name, "HuggingFace.csv")
             self.assertTrue(all(item["content_id"].startswith("MOD-") for item, _ in assignments))
-            self.assertEqual(len(producer._template_requirement_report(WORKSPACE)["exact"]), 29)
+            self.assertEqual(len(producer._template_requirement_report(WORKSPACE)["exact"]), len(specs))
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -453,61 +453,35 @@ def _staged_registry_file_records():
     if not os.path.isdir(BUILDS_REGISTRY_ROOT):
         return records
 
-    for root, dirs, files in os.walk(BUILDS_REGISTRY_ROOT):
-        # The two ZIP distribution mirrors are generated products, not Registry
-        # source data. Hashing them here would make every run re-ingest its own
-        # outputs and perform multi-gigabyte redundant scans.
-        dirs[:] = [d for d in dirs if not _should_skip_filesystem_entry(d) and d not in {"Upload", "Reports", "zips"}]
-        for filename in sorted(files):
-            if _should_skip_filesystem_entry(filename):
-                continue
-            if filename == os.path.basename(BUILDS_REGISTRY_MANIFEST):
-                continue
-            path = os.path.join(root, filename)
-            if not os.path.isfile(path):
-                continue
-            rel = os.path.relpath(path, BUILDS_REGISTRY_ROOT).replace(os.sep, "/")
-            stat = os.stat(path)
-            records.append({
-                "path": rel,
-                "size": stat.st_size,
-                "sha256": _sha256_for_file(path),
-            })
+    root = Path(BUILDS_REGISTRY_ROOT)
+    for publisher in publishers:
+        for filename in [*staged_registry_files_for_publisher(publisher), "Prices.csv"]:
+            path = root / publisher / filename
+            if path.is_symlink() or path.parent.is_symlink():
+                raise RuntimeError(f"Linked Registry output: {path}")
+            if path.is_file():
+                records.append({"path": path.relative_to(root).as_posix(),
+                                "size": path.stat().st_size, "sha256": _sha256_for_file(path)})
     records.sort(key=lambda item: item["path"])
     return records
 
 
+def public_registry_archive_names():
+    return {"Cards.zip", "CardIndex.zip", *(f"{p}.zip" for p in publishers),
+            *(f"{p}Prices.zip" for p in publishers)}
+
+
 def _registry_upload_file_records():
-    """Return upload-folder artifacts for downloader manifests.
-
-    Setup downloads the Cloudflare staging artifacts, not the local build tree.
-    Keep this list separate from the compact registry file list so adding a new
-    upload zip does not change the installed on-disk registry layout contract.
-    """
+    """Inventory only the public Registry archives, never warehouse files."""
     records = []
-    if not os.path.isdir(BUILDS_REGISTRY_UPLOAD_ROOT):
-        return records
-
-    for root, dirs, files in os.walk(BUILDS_REGISTRY_UPLOAD_ROOT):
-        dirs[:] = [d for d in dirs if not _should_skip_filesystem_entry(d)]
-        for filename in sorted(files):
-            if _should_skip_filesystem_entry(filename):
-                continue
-            if filename.endswith(".tmp"):
-                continue
-            if filename == os.path.basename(BUILDS_REGISTRY_MANIFEST):
-                continue
-            path = os.path.join(root, filename)
-            if not os.path.isfile(path):
-                continue
-            rel = os.path.relpath(path, BUILDS_REGISTRY_UPLOAD_ROOT).replace(os.sep, "/")
-            stat = os.stat(path)
-            records.append({
-                "path": rel,
-                "size": stat.st_size,
-                "sha256": _sha256_for_file(path),
-            })
-    records.sort(key=lambda item: item["path"])
+    root = Path(BUILDS_REGISTRY_UPLOAD_ROOT)
+    for name in sorted(public_registry_archive_names()):
+        path = root / name
+        if path.is_symlink():
+            raise RuntimeError(f"Linked public Registry artifact: {path}")
+        if path.is_file():
+            records.append({"path": name, "size": path.stat().st_size,
+                            "sha256": _sha256_for_file(path)})
     return records
 
 
@@ -921,12 +895,7 @@ def stage_registry_data_zips_for_publication():
     if not os.path.isdir(BUILDS_REGISTRY_UPLOAD_ROOT):
         raise RuntimeError(f"Registry data ZIP source folder missing: {BUILDS_REGISTRY_UPLOAD_ROOT}")
     publish_root = os.path.join(BUILDS_REGISTRY_ROOT, "zips")
-    archives = sorted(
-        name for name in os.listdir(BUILDS_REGISTRY_UPLOAD_ROOT)
-        if name.lower().endswith(".zip")
-        and os.path.isfile(os.path.join(BUILDS_REGISTRY_UPLOAD_ROOT, name))
-        and not os.path.islink(os.path.join(BUILDS_REGISTRY_UPLOAD_ROOT, name))
-    )
+    archives = [name for name in validate_public_registry() if name.endswith(".zip")]
     if not archives:
         raise RuntimeError(f"No Registry data archives to stage: {BUILDS_REGISTRY_UPLOAD_ROOT}")
     # Verify the central directory before publishing; an image-bearing legacy
@@ -1412,17 +1381,84 @@ def _write_price_csv_zip(zip_path, price_prefix=None):
     print(f"Wrote zip: {zip_path}")
     return True
 
-def _candidate_registry_venv_site_packages():
-    """Return repo-local cinterenv site-packages paths that may contain boto3."""
-    candidates = []
-    venv_roots = [
-        os.path.join(REPO_ROOT, "CinterForge", "CinterForgeServer", "cinterenv"),
-        os.path.join(REPO_ROOT, "CinterForgeServer", "cinterenv"),
-    ]
-    for venv_root in venv_roots:
-        candidates.extend(glob.glob(os.path.join(venv_root, "lib", "python*", "site-packages")))
-        candidates.extend(glob.glob(os.path.join(venv_root, "Lib", "site-packages")))
-    return [path for path in candidates if os.path.isdir(path)]
+def validate_public_registry():
+    """Validate the exact public data inventory before live publication."""
+    root = Path(BUILDS_REGISTRY_UPLOAD_ROOT)
+    manifest_path = root / "RegistryManifest.json"
+    if manifest_path.is_symlink():
+        raise RuntimeError(f"Linked Registry manifest: {manifest_path}")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    records = manifest["upload_files"]
+    if manifest.get("version") != 1 or manifest.get("root") != "Registry":
+        raise RuntimeError("Invalid Registry manifest schema")
+    allowed = public_registry_archive_names()
+    required = {"Cards.zip", "CardIndex.zip", *(f"{p}.zip" for p in publishers)}
+    names = {row["path"] for row in records}
+    if len(names) != len(records) or not required <= names or not names <= allowed:
+        raise RuntimeError(f"Invalid public Registry inventory: {sorted(names)}")
+    if manifest["upload_file_count"] != len(records) or manifest["upload_digest"] != _digest_file_records(records):
+        raise RuntimeError("Invalid public Registry manifest digest")
+    for row in records:
+        path = root / row["path"]
+        if path.is_symlink() or not path.is_file() or path.stat().st_size != row["size"] or _sha256_for_file(path) != row["sha256"]:
+            raise RuntimeError(f"Registry artifact verification failed: {path}")
+        with zipfile.ZipFile(path) as archive:
+            # Publisher bundles are compact data only; reject stale, unexpected
+            # members (including nested archives or arbitrary source files).
+            publisher = path.stem
+            if publisher in publishers:
+                required_members = {f"{publisher}/{n}" for n in staged_registry_files_for_publisher(publisher)}
+                allowed_members = required_members | {f"{publisher}/Prices.csv"}
+            elif path.name == "Cards.zip":
+                required_members = allowed_members = {f"Cards/{p}/Cards.csv" for p in publishers}
+            elif path.name == "CardIndex.zip":
+                required_members = allowed_members = {f"CardIndex/{p}/{CARD_INDEX_TSV_FILENAME}" for p in publishers}
+            else:
+                required_members = set()
+                allowed_members = None
+            members = [m.filename for m in archive.infolist() if not m.is_dir()]
+            if len(members) != len(set(members)) or not required_members <= set(members):
+                raise RuntimeError(f"Incomplete or duplicate Registry archive members: {path}")
+            for member in archive.infolist():
+                name = member.filename
+                if (name.startswith("/") or "\\" in name or ".." in name.split("/")
+                        or (member.external_attr >> 16) & 0o170000 == 0o120000):
+                    raise RuntimeError(f"Unsafe Registry archive member: {path}: {name}")
+                if member.is_dir():
+                    continue
+                if allowed_members is not None:
+                    valid = name in allowed_members
+                else:
+                    valid = (name.startswith(f"Prices/{publisher}")
+                             and name.count("/") == 1 and name.endswith(".csv"))
+                if not valid or member.file_size == 0:
+                    raise RuntimeError(f"Unexpected or empty Registry archive member: {path}: {name}")
+    validate_cards_csv_bundle_zip(root / "Cards.zip")
+    validate_card_index_bundle_zip(root / "CardIndex.zip")
+    return sorted(names) + ["RegistryManifest.json"]
+
+
+def run_lifecycle(phase, builds):
+    """Run the UCReg producer independently from ordinary Plugins."""
+    os.environ["CINTER_BUILDS_ROOT"] = str(builds)
+    paths = _apply_registry_paths()
+    if phase == "setup":
+        for folder in (paths.raw_data_root, paths.raw_images_root, paths.database_root,
+                       paths.mosaics_root, paths.excel_archive_root, paths.stage_root):
+            folder.mkdir(parents=True, exist_ok=True)
+    elif phase == "build":
+        asyncio.run(main_async(build_parser().parse_args(["--no-upload", "True"])))
+    elif phase == "stage":
+        validate_public_registry()
+        stage_registry_data_zips_for_publication()
+    elif phase == "test":
+        validate_public_registry()
+    elif phase == "publish":
+        validate_public_registry()
+        if not sync_registry_upload_folder_to_cloudflare("cloudflare_r2_registry"):
+            raise RuntimeError("Registry upload failed")
+    else:
+        raise ValueError(f"Unknown UCReg phase: {phase}")
 
 
 def sync_registry_upload_folder_to_cloudflare(provider="cloudflare_r2_registry"):
@@ -1475,26 +1511,9 @@ def sync_registry_upload_folder_to_cloudflare(provider="cloudflare_r2_registry")
         print(f"Registry upload sync skipped: provider {provider} missing {', '.join(missing)}")
         return False
 
-    try:
-        import boto3
-    except ImportError:
-        # Registry generation is commonly launched with system python from the
-        # Cinter repo root even though setup installs boto3 into the CinterForge
-        # venv. Try that venv before failing the required upload step.
-        for site_packages in _candidate_registry_venv_site_packages():
-            if site_packages not in sys.path:
-                sys.path.insert(0, site_packages)
-            try:
-                import boto3
-                break
-            except ImportError:
-                boto3 = None
-        if boto3 is None:
-            raise RuntimeError(
-                "Registry upload failed: boto3 is not installed for this Python and "
-                "was not found in the CinterForgeServer cinterenv. Run ./Cinter setup "
-                "or activate the venv before running registry generation."
-            )
+    import boto3
+    from botocore.config import Config
+    from botocore.exceptions import ClientError
 
     client = boto3.client(
         "s3",
@@ -1502,32 +1521,39 @@ def sync_registry_upload_folder_to_cloudflare(provider="cloudflare_r2_registry")
         aws_access_key_id=access_key_id,
         aws_secret_access_key=secret_access_key,
         region_name=region,
+        config=Config(connect_timeout=30, read_timeout=120,
+                      retries={"total_max_attempts": 1}),
     )
 
     uploaded = 0
     skipped = 0
-    for root, dirs, files in os.walk(BUILDS_REGISTRY_UPLOAD_ROOT):
-        dirs[:] = [d for d in dirs if not _should_skip_filesystem_entry(d)]
-        for filename in sorted(files):
-            if _should_skip_filesystem_entry(filename):
+    for rel in validate_public_registry():
+        local_path = os.path.join(BUILDS_REGISTRY_UPLOAD_ROOT, rel)
+        key = f"{object_prefix}/{rel}" if object_prefix else rel
+
+        local_size = os.path.getsize(local_path)
+        checksum = _sha256_for_file(local_path)
+
+        def matches(head):
+            return (int(head.get("ContentLength", -1)) == local_size
+                    and head.get("Metadata", {}).get("sha256") == checksum)
+
+        try:
+            head = client.head_object(Bucket=bucket, Key=key)
+        except ClientError as error:
+            if error.response.get("Error", {}).get("Code") not in {"404", "NoSuchKey", "NotFound"}:
+                raise
+        else:
+            if matches(head):
+                print(f"Registry upload unchanged: s3://{bucket}/{key}")
+                skipped += 1
                 continue
-            local_path = os.path.join(root, filename)
-            rel = os.path.relpath(local_path, BUILDS_REGISTRY_UPLOAD_ROOT).replace(os.sep, "/")
-            key = f"{object_prefix}/{rel}" if object_prefix else rel
 
-            local_size = os.path.getsize(local_path)
-            try:
-                head = client.head_object(Bucket=bucket, Key=key)
-                if int(head.get("ContentLength", -1)) == local_size:
-                    print(f"Registry upload unchanged: s3://{bucket}/{key}")
-                    skipped += 1
-                    continue
-            except Exception:
-                pass
-
-            print(f"Registry upload: {local_path} -> s3://{bucket}/{key}")
-            client.upload_file(local_path, bucket, key)
-            uploaded += 1
+        print(f"Registry upload: {local_path} -> s3://{bucket}/{key}")
+        client.upload_file(local_path, bucket, key, ExtraArgs={"Metadata": {"sha256": checksum}})
+        if not matches(client.head_object(Bucket=bucket, Key=key)) or _sha256_for_file(local_path) != checksum:
+            raise RuntimeError(f"Registry publication verification failed: {key}")
+        uploaded += 1
 
     print(f"Registry upload sync complete: uploaded={uploaded} unchanged={skipped}")
     return True
@@ -2511,8 +2537,7 @@ async def main_async(args):
             if count > 10:
                 break
     except Exception as exc:
-        print(f"Failed to prepare CIIData: {exc}")
-        return
+        raise RuntimeError(f"Failed to prepare Registry warehouse: {exc}") from exc
 
     print(f"Registry source warehouse is present. Found {count} folders")
 
@@ -2571,6 +2596,8 @@ async def main_async(args):
 
 def build_parser():
     parser = argparse.ArgumentParser()
+    parser.add_argument("--lifecycle-phase", choices=("setup", "build", "stage", "test", "publish"),
+                        help="Execute the independently provisioned UCReg lifecycle phase")
     parser.add_argument("-x", "--generate_xlsx", dest="generate_xlsx", default="True", help="Generate Excel files from source data")
     parser.add_argument("-g", "--generate_gltf", dest="generate_gltf", default="False", help="Generate GLTF files")
     parser.add_argument("-d", "--generate_data", dest="generate_data", default="True", help="Generate card database/UCI files")
@@ -2595,4 +2622,8 @@ def build_parser():
 
 
 if __name__ == "__main__":
-    asyncio.run(main_async(build_parser().parse_args()))
+    arguments = build_parser().parse_args()
+    if arguments.lifecycle_phase:
+        run_lifecycle(arguments.lifecycle_phase, cinterforgeBuildsRootPath(CINTERFORGE_REPO_ROOT))
+    else:
+        asyncio.run(main_async(arguments))

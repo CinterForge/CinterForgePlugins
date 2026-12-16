@@ -49,7 +49,7 @@ def _jpeg(root: Path, relative: str) -> Path:
     return path
 
 
-def _native_products(repo: Path, builds: Path) -> dict[str, Path]:
+def _native_products(repo: Path, builds: Path, installer_products: dict) -> dict[str, Path]:
     from pipeline.test.assets.verify_update_assets import (
         verify_staged_products, verify_template_selection,
     )
@@ -106,10 +106,33 @@ def _native_products(repo: Path, builds: Path) -> dict[str, Path]:
             raise RuntimeError(f'Invalid generated Template record: {name}')
         products[f'Catalog/Templates/{name}.jpg'] = _jpeg(builds, f'Templates/Installers/{name}.jpg')
         products[f'Templates/{name}.jpg'] = _jpeg(builds, f'Templates/Output/{name}.jpg')
+    # Publish prepared database indexes separately from Card faces. Never publish source assets or model weights.
+    from pipeline.payloads import source_path
+    for relative in installer_products['databases'].values():
+        products[relative] = source_path(builds, relative)
+    for row in installer_products['installers']:
+        relative = row['pack_card_image']
+        if relative in products:
+            raise RuntimeError(f'Duplicate Catalog product: {relative}')
+        face = _jpeg(builds, f'Templates/Installers/{row["template_id"]}.jpg')
+        staged_face = _jpeg(builds, f'Intermediates/Packs/PackMasters/{row["content_id"]}.jpg')
+        if _digest(face) != _digest(staged_face):
+            raise RuntimeError(f'Stale staged Catalog face: {staged_face}')
+        products[relative] = staged_face
+    # Unavailable authored content Packs still have their own listing face.
+    for row in distribution.get('unavailable_packs', []):
+        relative = f'Catalog/Packs/{row["content_id"]}.jpg'
+        if relative in products:
+            raise RuntimeError(f'Duplicate unavailable Catalog product: {relative}')
+        face = _jpeg(builds, f'Templates/Installers/{row["template_id"]}.jpg')
+        staged_face = _jpeg(builds, f'Intermediates/Packs/PackMasters/{row["content_id"]}.jpg')
+        if _digest(face) != _digest(staged_face):
+            raise RuntimeError(f'Stale staged Catalog face: {staged_face}')
+        products[relative] = staged_face
     return products
 
 
-def _native_catalog(builds: Path) -> dict:
+def _native_catalog(builds: Path, installer_products: dict) -> dict:
     """Carry the existing consumer catalog metadata, without machine-local paths."""
     distribution = _json(builds / 'Packs/Manifest/pack_dlc_manifest.json')
     generation = _json(builds / 'Templates/Manifest/template_generation_report.json')
@@ -143,7 +166,52 @@ def _native_catalog(builds: Path) -> dict:
         item = {key: portable(entry[key]) for key in fields if key in entry}
         item.update(artifact_name=identity, pack_card_image=f'Catalog/Packs/{identity}.jpg')
         collection.append(item)
-    return {'distribution': distribution, 'templates': templates, 'collection': collection}
+    for row in distribution.get('unavailable_packs', []):
+        identity = row['content_id']
+        title = identity.removeprefix('PACK-').replace('-', ' ')
+        collection.append({'content_id': identity, 'artifact_name': identity,
+                           'pack_title': title, 'pack_name': title, 'template_id': row['template_id'],
+                           'pack_section': 'Packs', 'availability': 'coming_soon',
+                           'payload_kind': 'content', 'payload_files': [], 'payload_cards': [],
+                           'pack_card_image': f'Catalog/Packs/{identity}.jpg',
+                           'unavailable_reason': row['reason']})
+    # The tested inventory describes local outputs. Publish only declarative
+    # installer IDs, not producer paths, hashes or third-party payload bytes.
+    installers = []
+    for row in installer_products['installers']:
+        item = dict(row)
+        kind = item.get('payload_kind')
+        if kind == 'database':
+            item.update(acquisition='prepared', installer={'kind': kind, 'id': item['template_id'].removeprefix('INSTALL-DB-').casefold()})
+        elif kind == 'model':
+            product = (item['model_id'] if kind == 'model' else
+                       item['template_id'].removeprefix('INSTALL-DB-').casefold())
+            item.update(payload_files=[], acquisition='direct',
+                        installer={'kind': kind, 'id': product})
+            item['install_size_bytes'] = item.pop('download_size_bytes')
+        installers.append(item)
+    collection.extend(installers)
+    # Model management is owned by Forge AI Control, independent of artwork.
+    # Pleias stays with Cinter and is not a lazy Forge product.
+    from pipeline.build.models.model_pipeline import entries
+    forge_models = {item['ID']: {
+        'name': item['Name'], 'installer': {'kind': 'model', 'id': item['ID']},
+        'acquisition': 'direct', 'owner': 'forge-ai-control',
+        'install_size_bytes': sum(record['bytes'] for record in installer_products['files']
+                                  if record['path'] in installer_products['models'][item['ID']]),
+    } for item in entries() if not item['Precision'] and item['ID'] in installer_products['models']}
+    for row in installers:
+        if row.get('payload_kind') == 'model':
+            row['owner'] = 'cinter' if row['model_id'].startswith('pleias-') else 'forge-ai-control'
+            if row['model_id'].startswith('pleias-'):
+                row['acquisition'] = 'built_in'
+                row['built_in'] = True
+                row.pop('installer', None)
+    return {'distribution': distribution, 'templates': templates, 'collection': collection,
+            'third_party_delivery': 'prepared-indexes',
+            'installers': installers, 'models': {}, 'databases': installer_products['databases'],
+            'forge_models': forge_models,
+            'models_without_artwork': installer_products['models_without_artwork']}
 
 
 def _browser_products(repo: Path, builds: Path) -> dict[str, Path]:
@@ -221,8 +289,18 @@ def publish(repo: Path, builds: Path, *, channel: str, scope: str) -> dict:
         raise RuntimeError('Publishing disabled on Setup/test machine')
     if scope != 'all':
         raise ValueError('Browser FAQ review is not a separate Pack publication')
-    products = {'Native': _native_products(repo, builds)}
-    native_catalog = _native_catalog(builds)
+    from pipeline.payloads import tested
+    installer_products = tested(repo, builds)
+    products = {'Native': _native_products(repo, builds, installer_products)}
+    # Fail closed before any network access if a producer adds an unexpected
+    # raw product or tries to distribute an installer as a sealed Pack.
+    for relative in products['Native']:
+        if not (re.fullmatch(r'(?:Catalog/)?(?:Packs|Templates)/[^/]+\.jpg', relative)
+                or relative in installer_products['databases'].values()):
+            raise RuntimeError(f'Forbidden third-party publication product: {relative}')
+        if relative.startswith('Packs/PACK-INSTALL-'):
+            raise RuntimeError(f'Installer must not contain a Pack payload: {relative}')
+    native_catalog = _native_catalog(builds, installer_products)
     # Retain review approval as metadata, not a second distributed payload.
     approved = _browser_products(repo, builds)
     native_catalog['browser'] = _json(approved['catalog.json'])['packs']
@@ -269,6 +347,7 @@ def publish(repo: Path, builds: Path, *, channel: str, scope: str) -> dict:
                                  'channel': channel, 'family': family, 'files': records}
             if family == 'Native':
                 manifests[family]['catalog'] = native_catalog
+            _distribution_records(manifests[family], channel, family)
         # Advance pointers only after all selected objects have been verified.
         for family, manifest in manifests.items():
             path = scratch / f'{family}.json'
@@ -296,6 +375,9 @@ def _stage_relative(family: str, relative: str) -> str:
     ):
         raise RuntimeError(f'Unsafe Plugins distribution path: {relative}')
     if family == 'Native':
+        if relative.startswith(('Databases/', 'Models/')):
+            from pipeline.payloads import source_path
+            return source_path(Path('.'), relative).as_posix()
         if re.fullmatch(r'Packs/PACK-[A-Za-z0-9][A-Za-z0-9_-]*\.jpg', relative):
             return f'Packs/Staged/{Path(relative).name}'
         if re.fullmatch(r'Catalog/Packs/PACK-[A-Za-z0-9][A-Za-z0-9_-]*\.jpg', relative):
@@ -341,8 +423,18 @@ def _distribution_records(manifest: dict, channel: str, family: str) -> list[dic
         faces = {Path(path).name for path in paths if path.startswith('Catalog/Packs/')}
         templates = {Path(path).name for path in paths if path.startswith('Templates/')}
         template_faces = {Path(path).name for path in paths if path.startswith('Catalog/Templates/')}
-        if not packs or packs != faces or not templates or templates != template_faces:
+        if not packs or not packs.issubset(faces) or not templates or templates != template_faces:
             raise RuntimeError('Incomplete Native Plugins manifest')
+        collection = manifest.get('catalog', {}).get('collection', [])
+        if ('catalog' in manifest and {Path(row['pack_card_image']).name for row in collection} != faces):
+            raise RuntimeError('Native Plugins listing faces differ from Collection catalog')
+        # The shared runtime validator enforces the independent payload and
+        # catalog-only product contract on both producer and consumer.
+        server = Path(__file__).resolve().parents[2] / 'CinterForgeServer'
+        if str(server) not in sys.path:
+            sys.path.insert(0, str(server))
+        from cf.io.CinterPluginCatalog import distribution_records
+        distribution_records(manifest)
     return manifest['files']
 
 
@@ -416,6 +508,8 @@ def install(repo: Path, builds: Path, *, channel: str, scope: str) -> dict:
             _, _, body = r2._request(cfg, 'GET', key=key)
             manifest = json.loads(body)
             records = _distribution_records(manifest, channel, family)
+            if any(record['path'].startswith('Models/') for record in records):
+                raise RuntimeError('Legacy model payload distribution; republish without model weights')
             reports = _catalog_reports(builds, manifest, records) if family == 'Native' else {}
             changes = []
             for record in records:
@@ -451,7 +545,8 @@ def install(repo: Path, builds: Path, *, channel: str, scope: str) -> dict:
             if receipt_path.is_file() and _json(receipt_path).get('schema') == 'cinterforge.plugins.distribution.v2':
                 old = _json(receipt_path)
                 previous = {_stage_relative(family, record['path'])
-                            for record in _distribution_records(old, old.get('channel'), family)}
+                            for record in _distribution_records(old, old.get('channel'), family)
+                            if not record['path'].startswith(('Databases/', 'Models/'))}
             if family == 'Native':
                 previous.update(path.relative_to(builds).as_posix()
                                 for path in (builds / 'Packs/Staged').glob('PACK-*.jpg')
@@ -463,8 +558,7 @@ def install(repo: Path, builds: Path, *, channel: str, scope: str) -> dict:
                 os.replace(candidate, target)
             for target in removals[family]:
                 target.unlink(missing_ok=True)
-            receipt = {'schema': 'cinterforge.plugins.distribution.v2', 'family': family,
-                       'channel': channel, 'files': records}
+            receipt = manifest
             receipt_path = scratch_root / f'{family}-manifest.json'
             receipt_bytes = (json.dumps(receipt, indent=2, sort_keys=True) + '\n').encode('utf-8')
             if not receipt_path.is_file() or receipt_path.read_bytes() != receipt_bytes:

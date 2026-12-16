@@ -61,24 +61,6 @@ def file_digest(path: Path) -> str:
 
 
 
-def registry_manifest_digest(path: Path) -> str:
-    """Return the stable publisher-data digest carried by RegistryManifest.json.
-
-    Registry generation rewrites presentation/report metadata on every run.  Asset
-    dirtiness must follow the manifest's content digest, not those volatile bytes.
-    """
-    if not path.is_file():
-        return 'missing'
-    try:
-        value = json.loads(path.read_text(encoding='utf-8'))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-        return file_digest(path)
-    if isinstance(value, dict):
-        digest = value.get('digest')
-        if isinstance(digest, str) and digest.strip():
-            return digest.strip()
-    return file_digest(path)
-
 def add_file(h, root: Path, path: Path) -> None:
     try:
         rel = path.relative_to(root).as_posix()
@@ -133,10 +115,6 @@ def compute(repo_root: Path) -> dict[str, object]:
         add_file(aggregate, repo_root, path)
         files += 1
 
-    registry_inputs = [
-        builds_root(repo_root) / 'Registry' / 'Output' / 'RegistryManifest.json',
-        builds_root(repo_root) / 'Registry' / 'Output' / 'Upload' / 'RegistryManifest.json',
-    ]
     input_root = repo_root / 'CinterForgeServer' / 'cf' / 'build_cinterforge' / 'input'
     pack_inputs = family_files(input_root / 'CinterForge Packs')
     dlc_inputs = family_files(input_root / 'CinterForge DLCs')
@@ -155,7 +133,7 @@ def compute(repo_root: Path) -> dict[str, object]:
         repo_root / 'CinterForgeServer' / 'cf' / 'imaging' / 'svg_template_controls.py',
         repo_root / 'CinterForgeServer' / 'cf' / 'io' / 'CinterUCI.py',
     ]
-    fixed_inputs = registry_inputs + pack_inputs + dlc_inputs + installer_inputs + generator_inputs + [
+    fixed_inputs = pack_inputs + dlc_inputs + installer_inputs + generator_inputs + [
         builds_root(repo_root) / 'Packs' / 'Built' / 'cinterforge_dlcs.json',
         builds_root(repo_root) / 'Steam' / 'SteamPipe' / 'PlugIns' / 'generative_models.json',
         repo_root / 'CinterForgeWebApp' / 'data' / 'generative_models.json',
@@ -227,16 +205,9 @@ def compute(repo_root: Path) -> dict[str, object]:
             aggregate.update(rag_digest.encode('ascii'))
             aggregate.update(b'\0')
 
-    registry_digest = registry_manifest_digest(registry_inputs[0])
-    upload_registry_digest = registry_manifest_digest(registry_inputs[1])
     components = {
         'templates': template_components,
         'assistant_rags': assistant_rag_components,
-        # Stable publisher-data identity.  Do not use the rewritten manifest bytes.
-        'registry_manifest_digest': registry_digest,
-        'registry_upload_manifest_digest': upload_registry_digest,
-        # Retained for state-file readability/backward compatibility only.
-        'registry': files_digest(repo_root, [registry_inputs[0], registry_inputs[1]]),
         'dlc': files_digest(repo_root, dlc_inputs) + ':' + dlc_digest,
         'pack_definitions': files_digest(repo_root, pack_inputs + installer_inputs),
         'generator': files_digest(repo_root, generator_inputs),
