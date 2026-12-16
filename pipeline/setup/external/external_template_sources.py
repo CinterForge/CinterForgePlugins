@@ -423,7 +423,7 @@ def sync_external_template_sources(repo_root: Path) -> int:
         if source_changed:
             changed += 1
 
-    status_path = _external_builds_root(repo_root) / "Manifest" / "external_template_sources_status.json"
+    status_path = _external_builds_root(repo_root) / "Intermediates" / "Plugins" / "ExternalSources" / "external_template_sources_status.json"
     status_path.parent.mkdir(parents=True, exist_ok=True)
     status_path.write_text(
         json.dumps({"schema": 1, "sources": statuses}, indent=2, ensure_ascii=False) + "\n",

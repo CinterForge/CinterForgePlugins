@@ -7,6 +7,7 @@ import os
 import hashlib
 import json
 import shutil
+import shlex
 import sys
 import zipfile
 import csv
@@ -33,7 +34,7 @@ def _bootstrap_repo_import_paths():
 CINTERFORGE_REPO_ROOT, CINTERFORGE_SERVER_ROOT = _bootstrap_repo_import_paths()
 
 from pipeline.setup.registry.paths import configure as configure_registry_paths
-from cf.io.CinterIO import cinterforgeBuildsRootPath, cinterforgeRegistryOutputPath
+from cf.io.CinterIO import application_root, cinterforgeBuildsRootPath, cinterforgeRegistryOutputPath
 
 # Registry ownership contract: former CIIData source warehouse now lives under
 # Builds/Registry/UCReg; legacy CIIData/Registry is Builds/Registry/Input;
@@ -2408,10 +2409,12 @@ def apply_scheduled_update_defaults(args):
 def _cron_line_for_registry_update():
     repo_root = REPO_ROOT
     python_exe = sys.executable
-    script_path = os.path.join("CinterForge", "CinterForgeServer", "cinter", "build_cinterforge", "registry", "create_registry.py")
+    script_path = Path(__file__).resolve()
+    log_path = application_root() / "Logs" / "CinterForgePlugins" / "Registry" / "registry_cron.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
     command = (
-        f'cd {repo_root} && {python_exe} {script_path} '
-        f'--scheduled_update True >> "$HOME/CIIData/UCReg/registry_cron.log" 2>&1'
+        f'cd {shlex.quote(repo_root)} && {shlex.quote(python_exe)} {shlex.quote(str(script_path))} '
+        f'--scheduled_update True >> {shlex.quote(str(log_path))} 2>&1'
     )
     return f"0 */12 * * * {command} # CinterForge UCReg 12-hour update"
 

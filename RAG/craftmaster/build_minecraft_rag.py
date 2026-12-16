@@ -42,7 +42,7 @@ RAG_BUILD_ROOT = Path(__file__).resolve().parents[1]
 if str(RAG_BUILD_ROOT) not in sys.path:
     sys.path.insert(0, str(RAG_BUILD_ROOT))
 
-from build_paths import builds_root
+from build_paths import builds_root, logs_root
 from sources import DownloadRequest, HTTPDownloader, JSONParser
 from typing import Any, Iterable
 
@@ -2399,15 +2399,35 @@ def run_datagen(
     out_dir: Path,
     *,
     runtime_root: Path,
+    log_dir: Path,
     extra_args: list[str] | None = None,
 ) -> bool:
     if out_dir.exists() and any(out_dir.rglob("*.json")):
         log(f"datagen cache hit: {out_dir}")
         return True
     out_dir.mkdir(parents=True, exist_ok=True)
-    # Minecraft writes logs/latest.log relative to its process working directory.
-    # Keep all Java runtime side effects in Builds, never in authored RAG source.
+    # Keep native tool side effects in Builds, but send Java logging to the
+    # captured console stream instead of Minecraft's default logs/latest.log.
     runtime_root.mkdir(parents=True, exist_ok=True)
+    log_dir.mkdir(parents=True, exist_ok=True)
+    logging_config = runtime_root / "CinterForge-datagen-log4j2.xml"
+    logging_config.write_text(
+        """<?xml version="1.0" encoding="UTF-8"?>
+<Configuration>
+    <Appenders>
+        <Console name="Console" target="SYSTEM_OUT">
+            <PatternLayout pattern="[%d{HH:mm:ss} %level]: %msg%n"/>
+        </Console>
+    </Appenders>
+    <Loggers>
+        <Root level="info">
+            <AppenderRef ref="Console"/>
+        </Root>
+    </Loggers>
+</Configuration>
+""",
+        encoding="utf-8",
+    )
     attempts = [
         [java_cmd, "-DbundlerMainClass=net.minecraft.data.Main", "-jar", str(server_jar), "--all", "--output", str(out_dir)],
         [java_cmd, "-DbundlerMainClass=net.minecraft.data.Main", "-jar", str(server_jar), "--reports", "--output", str(out_dir)],
@@ -2417,8 +2437,9 @@ def run_datagen(
         attempts.insert(0, [java_cmd, "-DbundlerMainClass=net.minecraft.data.Main", "-jar", str(server_jar), *extra_args])
 
     for idx, cmd in enumerate(attempts, start=1):
+        cmd.insert(1, f"-Dlog4j.configurationFile={logging_config.resolve().as_uri()}")
         log(f"datagen attempt {idx}: {' '.join(cmd)}")
-        log_path = out_dir.parent / f"datagen_attempt_{idx}.log"
+        log_path = log_dir / f"datagen_attempt_{idx}.log"
         with log_path.open("w", encoding="utf-8") as log_file:
             proc = subprocess.run(
                 cmd,
@@ -2878,6 +2899,7 @@ def main(argv: list[str]) -> int:
             server_jar,
             datagen_dir,
             runtime_root=builds_root(repo_root) / "CraftMaster" / "Minecraft",
+            log_dir=logs_root(repo_root) / "Minecraft",
         )
         if datagen_ok:
             datagen_records = collect_json_tree_records(

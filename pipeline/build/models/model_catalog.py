@@ -81,7 +81,7 @@ def main() -> int:
     parser.add_argument("--offline", action="store_true")
     parser.add_argument("--catalog", type=Path, default=CATALOG)
     args = parser.parse_args()
-    root = cinterforgeBuildsRootPath(args.repo_root.resolve()) / "Models"
+    root = cinterforgeBuildsRootPath(args.repo_root.resolve()) / "Packs" / "Built"
     failures = []
     for entry in read_catalog(args.catalog):
         try:

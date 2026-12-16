@@ -1,9 +1,11 @@
 """Offline source-to-stage acceptance tests for the Plugins-owned FAQ Pack slice."""
 from __future__ import annotations
 
+import errno
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -25,8 +27,37 @@ class PluginsLifecycleTests(unittest.TestCase):
         self.root = Path(temp.name)
         self.repo = self.root / 'CinterForgePlugins'
         self.builds = self.root / 'Builds'
+        self.native = self.root / 'Native'
+        environment = mock.patch.dict(os.environ, {'CINTERFORGE_ROOT': str(self.native)})
+        environment.start()
+        self.addCleanup(environment.stop)
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'CinterForgeServer'))
+        self.addCleanup(sys.path.pop, 0)
         self.faq('CONV-CINTER', 'public-review', 'starter-not-reviewed-against-rag')
         self.faq('CONV-HOPE', 'internal', 'starter-not-reviewed-against-rag')
+
+    def test_external_source_status_is_intermediate_not_root_manifest(self):
+        # This test exercises status output, not the RuntimeEnv imaging imports.
+        from types import ModuleType
+        shared_io = ModuleType('cf.io.CinterFileIO')
+        shared_io.cinterforgeBuildsRootPath = lambda _: self.builds
+        common_root = str(Path(__file__).resolve().parents[2]/'CinterForgeServer/cf/build_cinterforge')
+        with (mock.patch.dict(sys.modules, {'cf.io.CinterFileIO': shared_io}),
+              mock.patch.object(sys, 'path', [common_root, *sys.path])):
+            from pipeline.setup.external import external_template_sources as templates
+            from pipeline.setup.external import external_assistant_sources as assistants
+        config = self.repo/'Assistants/ExternalAssistantProjects.json'
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text('{"projects": []}')
+        with (mock.patch.object(templates, '_external_builds_root', return_value=self.builds),
+              mock.patch.object(templates, '_assistant_projects', return_value=[]),
+              mock.patch.object(assistants, '_external_builds_root', return_value=self.builds)):
+            self.assertEqual(templates.sync_external_template_sources(self.root), 0)
+            self.assertEqual(assistants.sync_external_assistant_sources(self.root), 0)
+        for kind in ('template', 'assistant'):
+            status = self.builds/'Intermediates/Plugins/ExternalSources'/f'external_{kind}_sources_status.json'
+            self.assertEqual(json.loads(status.read_text()), {'schema': 1, 'sources': []})
+        self.assertFalse((self.builds/'Manifest').exists())
 
     def faq(self, conv: str, visibility: str, review: str) -> Path:
         path = self.repo / f'Templates/{conv}/RAG/faq.json'
@@ -39,22 +70,321 @@ class PluginsLifecycleTests(unittest.TestCase):
         return path
 
     def run_all(self):
-        lifecycle.setup(self.repo, self.builds)
+        lifecycle.setup(self.repo, self.builds, scope='browser')
         lifecycle.build(self.repo, self.builds, scope='browser')
         lifecycle.stage(self.repo, self.builds, scope='browser')
         return lifecycle.test(self.repo, self.builds, scope='browser')
 
+    def native_publish_fixture(self):
+        identity = 'PACK-Test'
+        payload = f'Packs/Built/{identity}/Cards/{identity}.jpg'
+        files = {
+            payload: b'\xff\xd8\xffpayload',
+            f'Packs/Staged/{identity}.jpg': b'\xff\xd8\xffpayload',
+            f'Intermediates/Packs/PackMasters/{identity}.jpg': b'\xff\xd8\xffface',
+            'Templates/Output/Test.jpg': b'\xff\xd8\xfftemplate',
+            'Templates/Installers/Test.jpg': b'\xff\xd8\xfftemplate-face',
+            'Templates/SVG/Test.svg': b'<svg/>',
+            'Packs/Built/Packages/optional-model.bin': b'model',
+            'Packs/Built/Obsolete/Cards/Obsolete.jpg': b'old',
+            'Templates/Output/Obsolete.jpg': b'old',
+        }
+        for relative, data in files.items():
+            path = self.builds / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        entries = [{'content_id': identity, 'payload_cards': ['Builds/' + payload]}]
+        canonical = {'packs': entries, 'count': 1, 'discovered_count': 1,
+                     'unavailable_packs': []}
+        records = {
+            self.builds / 'Intermediates/UpdateAssets/asset_verification_report.json': {'ok': True},
+            self.builds / 'Intermediates/Packs/manifest.json': canonical,
+            self.root / 'CinterForgeWebApp/static/Code/Workspaces/Collection/cinterforge_packs.json': canonical,
+            self.root / 'CinterForgeWebApp/data/cinterforge_packs.json': canonical,
+            self.builds / 'Packs/Manifest/pack_dlc_manifest.json': {
+                'schema': 'cinterforge.pack_dlc_manifest.v1', 'packs': entries,
+                'unavailable_packs': []},
+            self.builds / 'Templates/Manifest/template_generation_report.json': {
+                'templates': [{'template': 'Test', 'status': 'generated',
+                               'source': str(self.builds / 'Templates/SVG/Test.svg'),
+                               'output': str(self.builds / 'Templates/Output/Test.jpg')}]},
+            self.builds / 'Templates/Manifest/template_validation_report.json': {
+                'status': 'valid', 'missing_outputs': []},
+        }
+        for path, data in records.items():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(data))
+
+    def fake_publish_transport(self):
+        objects = {}
+        r2 = mock.Mock()
+        r2._load_config.return_value = {'bucket': 'cdn-assets-dev'}
+        r2._list_remote.side_effect = lambda cfg, prefix: {
+            key[len(prefix) + 1:]: {'size': len(body)}
+            for key, body in objects.items() if key.startswith(prefix + '/')}
+        r2._put_file.side_effect = lambda cfg, key, path: objects.update({key: path.read_bytes()})
+        r2._get_file.side_effect = lambda cfg, key, path, expected_size: path.write_bytes(objects[key])
+        r2._request.side_effect = lambda cfg, method, key: (200, {}, objects[key])
+        return r2, objects
+
+    def test_publish_cli_only_dispatches_publication(self):
+        from pipeline import publish
+        for product in ('plugins', 'all'):
+            with mock.patch.object(publish, 'publish', return_value={}) as run, \
+                 mock.patch.object(lifecycle, 'setup', side_effect=AssertionError('Setup invoked')):
+                self.assertEqual(lifecycle.main(['publish', product, 'beta', '--repo-root', str(self.repo),
+                                                '--builds', str(self.builds)]), 0)
+                run.assert_called_once_with(self.repo, self.builds, channel='beta', scope='all')
+
+    def test_publish_existing_native_and_browser_products_only(self):
+        from pipeline import publish
+        self.faq('CONV-CINTER', 'public', 'approved')
+        self.run_all()
+        self.native_publish_fixture()
+        r2, objects = self.fake_publish_transport()
+        with mock.patch.object(publish, '_transport', return_value=r2):
+            result = publish.publish(self.repo, self.builds, channel='beta', scope='all')
+            self.assertEqual(result['products'], {'Native': 4})
+            self.assertEqual(r2._load_config.call_args.kwargs['required_bucket'], 'cdn-assets-dev')
+            prefix = 'CinterForgePlugins/Distribution/beta/'
+            native = json.loads(objects[prefix + 'Native/manifest.json'])
+            self.assertEqual({row['path'] for row in native['files']}, {
+                'Packs/PACK-Test.jpg', 'Catalog/Packs/PACK-Test.jpg',
+                'Catalog/Templates/Test.jpg', 'Templates/Test.jpg'})
+            self.assertTrue(all(row['sha256'] == hashlib.sha256(objects[row['key']]).hexdigest()
+                                for row in native['files']))
+            self.assertTrue(all('CONV-HOPE' not in key and 'Obsolete' not in key and '.bin' not in key
+                                for key in objects))
+            uploads = [call.args[1] for call in r2._put_file.call_args_list]
+            self.assertTrue(uploads[-1].endswith('/manifest.json'))
+            self.assertFalse(any('/Browser/' in key for key in uploads))
+            self.assertEqual(native['catalog']['browser'][0]['id'], 'CONV-CINTER')
+            r2._put_file.reset_mock()
+            r2._get_file.reset_mock()
+            publish.publish(self.repo, self.builds, channel='beta', scope='all')
+            r2._put_file.assert_not_called()
+            r2._get_file.assert_not_called()
+            # Only a changed payload and its Native manifest are uploaded.
+            for path in (self.builds / 'Packs/Built/PACK-Test/Cards/PACK-Test.jpg',
+                         self.builds / 'Packs/Staged/PACK-Test.jpg'):
+                path.write_bytes(b'\xff\xd8\xffchanged')
+            changed = publish.publish(self.repo, self.builds, channel='beta', scope='all')
+            self.assertEqual(changed['uploaded_objects'], 1)
+            self.assertEqual(r2._put_file.call_count, 2)
+            self.assertEqual(r2._get_file.call_count, 1)
+            self.assertTrue(r2._put_file.call_args.args[1].endswith('Native/manifest.json'))
+        self.assertEqual(list((self.builds / 'Intermediates/Plugins/Publish').iterdir()), [])
+
+    def test_catalog_and_installed_payload_refresh(self):
+        from cf.io.CinterPluginCatalog import sync_catalog, sync_installed
+        root = self.root / 'Launch'
+        records, objects = [], {}
+        for path, data in [('Packs/PACK-Test.jpg', b'\xff\xd8\xffpayload'),
+                           ('Catalog/Packs/PACK-Test.jpg', b'\xff\xd8\xffface'),
+                           ('Packs/PACK-Other.jpg', b'\xff\xd8\xffother-payload'),
+                           ('Catalog/Packs/PACK-Other.jpg', b'\xff\xd8\xffother-face'),
+                           ('Templates/Test.jpg', b'\xff\xd8\xfftemplate'),
+                           ('Catalog/Templates/Test.jpg', b'\xff\xd8\xfftemplate-face')]:
+            checksum = hashlib.sha256(data).hexdigest()
+            key = f'CinterForgePlugins/Distribution/beta/Native/Objects/{checksum}/{path}'
+            records.append(dict(path=path, sha256=checksum, bytes=len(data), key=key))
+            objects[key] = data
+        manifest = dict(schema='cinterforge.plugins.distribution.v2', channel='beta', family='Native', files=records)
+        installed = root / 'PlugIns/Packs/PACK-Test.jpg'
+        installed.parent.mkdir(parents=True)
+        installed.write_bytes(b'\xff\xd8\xffold-payload')
+        fetch = mock.Mock(side_effect=lambda row, target: target.write_bytes(objects[row['key']]))
+        metadata = lambda path: {'pack_title': 'Test'} if b'payload' in path.read_bytes() else {}
+        def launch():
+            sync_catalog(root, manifest, fetch)
+            sync_installed(root, manifest, fetch, pack_metadata=metadata, extract_templates=lambda *args: [])
+        launch()
+        self.assertEqual(installed.read_bytes(), b'\xff\xd8\xffpayload')
+        self.assertEqual((root / 'Catalog/Packs/PACK-Test.jpg').read_bytes(), b'\xff\xd8\xffface')
+        self.assertTrue((root / 'Catalog/Packs/PACK-Other.jpg').is_file())
+        self.assertFalse((installed.parent / 'PACK-Other.jpg').exists())
+        self.assertFalse((root / 'PlugIns/Templates/Test.jpg').exists())
+        fetch.reset_mock()
+        launch()
+        fetch.assert_not_called()
+        record = records[0]
+        data = b'\xff\xd8\xffupdated-payload'
+        checksum = hashlib.sha256(data).hexdigest()
+        record.update(sha256=checksum, bytes=len(data), key=f'CinterForgePlugins/Distribution/beta/Native/Objects/{checksum}/{record["path"]}')
+        objects[record['key']] = b'corrupt'
+        with self.assertRaisesRegex(RuntimeError, 'checksum mismatch'):
+            launch()
+        self.assertEqual(installed.read_bytes(), b'\xff\xd8\xffpayload')
+        objects[record['key']] = data
+        launch()
+        self.assertEqual(installed.read_bytes(), data)
+
+    def test_all_publish_prepares_builds_stages_tests_then_publishes(self):
+        from pipeline import production, publish
+        calls = []
+
+        def prepare(phase, builds, topics):
+            calls.append(phase)
+            self.assertEqual(builds, self.builds)
+            self.assertEqual(topics, ())
+            return {'ok': True, 'completed': production.plan(phase, builds)}
+
+        with mock.patch.object(production, 'execute', side_effect=prepare), \
+             mock.patch.object(lifecycle, 'build', side_effect=lambda *a, **k: calls.append('build') or {}), \
+             mock.patch.object(lifecycle, 'stage', side_effect=lambda *a, **k: calls.append('stage') or {}), \
+             mock.patch.object(lifecycle, 'test', side_effect=lambda *a, **k: calls.append('test') or {}), \
+             mock.patch.object(publish, 'publish', side_effect=lambda *a, **k: calls.append('publish') or {}):
+            for command in (['all', 'all', 'publish', 'beta'], ['all', 'publish', 'beta']):
+                calls.clear()
+                self.assertEqual(lifecycle.main([*command, '--repo-root', str(self.repo),
+                                                 '--builds', str(self.builds)]), 0)
+                self.assertEqual(calls, ['setup', 'build', 'stage', 'test', 'publish'])
+        source_index = self.builds / 'Intermediates/Plugins/source_index.json'
+        self.assertTrue(json.loads(source_index.read_text())['owner_cutover']['ok'])
+
+    def test_all_publish_stops_at_first_failed_phase(self):
+        from contextlib import ExitStack
+        from pipeline import publish
+        phases = ('setup', 'build', 'stage', 'test', 'publish')
+        for failed in phases:
+            with self.subTest(phase=failed), ExitStack() as stack:
+                calls = []
+
+                def run(phase):
+                    def producer(*args, **kwargs):
+                        calls.append(phase)
+                        if phase == failed:
+                            raise RuntimeError(f'{phase} failed')
+                        return {}
+                    return producer
+
+                for phase in phases:
+                    owner = publish if phase == 'publish' else lifecycle
+                    stack.enter_context(mock.patch.object(owner, phase, side_effect=run(phase)))
+                with self.assertRaisesRegex(RuntimeError, f'{failed} failed'):
+                    lifecycle.main(['all', 'all', 'publish', 'beta', '--repo-root', str(self.repo),
+                                    '--builds', str(self.builds)])
+                self.assertEqual(calls, list(phases[:phases.index(failed) + 1]))
+
+    def test_channel_setup_downloads_exact_stage_and_only_changed_files(self):
+        from pipeline import publish
+        self.faq('CONV-CINTER', 'public', 'approved')
+        self.run_all()
+        self.native_publish_fixture()
+        r2, objects = self.fake_publish_transport()
+        recipient = self.root / 'RecipientBuilds'
+        with mock.patch.object(publish, '_transport', return_value=r2), \
+             mock.patch.object(lifecycle, 'setup', side_effect=AssertionError('Acquisition invoked')):
+            publish.publish(self.repo, self.builds, channel='beta', scope='all')
+            self.assertEqual(lifecycle.main(['setup', 'all', 'beta', '--repo-root', str(self.repo),
+                                             '--builds', str(recipient)]), 0)
+            self.assertEqual((recipient / 'Packs/Staged/PACK-Test.jpg').read_bytes(), b'\xff\xd8\xffpayload')
+            self.assertEqual((recipient / 'Intermediates/Packs/PackMasters/PACK-Test.jpg').read_bytes(), b'\xff\xd8\xffface')
+            self.assertEqual((recipient / 'Templates/Output/Test.jpg').read_bytes(), b'\xff\xd8\xfftemplate')
+            self.assertFalse((recipient / 'Packs/Plugins').exists())
+            self.assertEqual((self.native / 'Catalog/Templates/Test.jpg').read_bytes(), b'\xff\xd8\xfftemplate-face')
+            self.assertEqual((self.native / 'Catalog/Packs/PACK-Test.jpg').read_bytes(), b'\xff\xd8\xffface')
+            self.assertFalse((self.native / 'PlugIns').exists())
+            self.assertFalse((recipient / 'Packs/Built').exists())
+            for name in ('pack_dlc_manifest.json', 'plugins_distribution.json'):
+                self.assertTrue((recipient / 'Packs/Manifest' / name).is_file())
+                self.assertTrue((self.builds / 'Packs/Manifest' / name).is_file())
+            self.assertFalse((recipient / 'Manifest').exists())
+            self.assertFalse((self.builds / 'Manifest').exists())
+            # Content sync separately supplies the canonical authored SVGs.
+            svg = recipient / 'Templates/SVG/Test.svg'
+            svg.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(self.builds / 'Templates/SVG/Test.svg', svg)
+            # Consume the received Stage through the real Terminal Card builder.
+            terminal_source = Path(__file__).resolve().parents[2] / 'CinterForgeTerminal/host/lifecycle/card_service_dependency.py'
+            spec = importlib.util.spec_from_file_location('received_card_catalog', terminal_source)
+            terminal = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(terminal)
+            terminal.stage_card_catalog(recipient, self.root / 'TerminalStage')
+            self.assertEqual((self.root / 'TerminalStage/Packs/PACK-Test.jpg').read_bytes(), b'\xff\xd8\xffface')
+            self.assertEqual((self.root / 'TerminalStage/Templates/Test.jpg').read_bytes(), b'\xff\xd8\xfftemplate-face')
+            r2._get_file.reset_mock()
+            self.assertEqual(publish.install(self.repo, recipient, channel='beta', scope='all')['downloaded_objects'], 0)
+            r2._get_file.assert_not_called()
+            # A same-size byte change is still detected on the consumer.
+            target = recipient / 'Packs/Staged/PACK-Test.jpg'
+            target.write_bytes(b'\xff\xd8\xffPAYLOAD')
+            self.assertEqual(publish.install(self.repo, recipient, channel='beta', scope='all')['downloaded_objects'], 1)
+            self.assertEqual(target.read_bytes(), b'\xff\xd8\xffpayload')
+            self.assertEqual(r2._get_file.call_count, 1)
+            self.assertEqual(sorted(path.name for path in (recipient / 'Intermediates/Plugins/Setup').iterdir()),
+                             ['Native-manifest.json'])
+
+    def test_channel_setup_rejects_unsafe_manifest_and_bad_download(self):
+        from pipeline import publish
+        self.run_all()
+        self.native_publish_fixture()
+        r2, objects = self.fake_publish_transport()
+        recipient = self.root / 'RecipientBuilds'
+        key = 'CinterForgePlugins/Distribution/beta/Native/manifest.json'
+        with mock.patch.object(publish, '_transport', return_value=r2):
+            publish.publish(self.repo, self.builds, channel='beta', scope='all')
+            saved = objects[key]
+            manifest = json.loads(saved)
+            manifest['files'][0]['path'] = 'Catalog/Templates/../../escape.jpg'
+            objects[key] = json.dumps(manifest).encode()
+            with self.assertRaisesRegex(RuntimeError, 'Unsafe Plugins distribution path'):
+                publish.install(self.repo, recipient, channel='beta', scope='all')
+            self.assertFalse((recipient / 'Steam').exists())
+            self.assertFalse((recipient / 'Packs').exists())
+            objects[key] = saved
+            payload_key = json.loads(saved)['files'][-1]['key']
+            objects[payload_key] = b'corrupt'
+            with self.assertRaisesRegex(RuntimeError, 'checksum mismatch'):
+                publish.install(self.repo, recipient, channel='beta', scope='all')
+            self.assertFalse((recipient / 'Steam').exists())
+            self.assertFalse((recipient / 'Packs').exists())
+            self.assertEqual(list((recipient / 'Intermediates/Plugins/Setup').iterdir()), [])
+
+    def test_publish_rejects_bad_stage_before_network(self):
+        from pipeline import publish
+        self.run_all()
+        self.native_publish_fixture()
+        (self.builds / 'Packs/Staged/PACK-Test.jpg').write_bytes(b'\xff\xd8\xffchanged')
+        with mock.patch.object(publish, '_transport') as transport:
+            with self.assertRaisesRegex(RuntimeError, 'differs from Build'):
+                publish.publish(self.repo, self.builds, channel='beta', scope='all')
+            transport.assert_not_called()
+
+    def test_publish_browser_rejects_unlisted_review_content(self):
+        from pipeline import publish
+        self.faq('CONV-CINTER', 'public', 'approved')
+        self.run_all()
+        self.native_publish_fixture()
+        (self.builds / 'Intermediates/Plugins/FAQ/Approved/CONV-CINTER/RAG/records.jsonl').write_text('review only')
+        with mock.patch.object(publish, '_transport') as transport:
+            with self.assertRaisesRegex(RuntimeError, 'Unexpected files'):
+                publish.publish(self.repo, self.builds, channel='beta', scope='all')
+            transport.assert_not_called()
+
+    def test_publish_failed_verification_does_not_advance_manifest(self):
+        from pipeline import publish
+        self.run_all()
+        self.native_publish_fixture()
+        r2, objects = self.fake_publish_transport()
+        r2._get_file.side_effect = lambda cfg, key, path, expected_size: path.write_bytes(b'corrupt')
+        with mock.patch.object(publish, '_transport', return_value=r2):
+            with self.assertRaisesRegex(RuntimeError, 'remote SHA-256 mismatch'):
+                publish.publish(self.repo, self.builds, channel='beta', scope='all')
+        self.assertFalse(any(key.endswith('/manifest.json') for key in objects))
+        self.assertEqual(list((self.builds / 'Intermediates/Plugins/Publish').iterdir()), [])
+
     def test_drafts_and_internal_never_ship(self):
         self.assertEqual(self.run_all()['verified_packs'], 0)
-        self.assertTrue((self.builds / 'Packs/Plugins/Review/CONV-CINTER/RAG/faq.json').is_file())
-        self.assertTrue((self.builds / 'Packs/Plugins/Review/CONV-HOPE/RAG/faq.json').is_file())
-        self.assertFalse((self.builds / 'Packs/Plugins/Staged/Browser/CONV-HOPE').exists())
-        self.assertFalse((self.builds / 'Packs/Plugins/Staged/Browser/CONV-CINTER').exists())
+        self.assertTrue((self.builds / 'Intermediates/Plugins/FAQ/Review/CONV-CINTER/RAG/faq.json').is_file())
+        self.assertTrue((self.builds / 'Intermediates/Plugins/FAQ/Review/CONV-HOPE/RAG/faq.json').is_file())
+        self.assertFalse((self.builds / 'Intermediates/Plugins/FAQ/Approved/CONV-HOPE').exists())
+        self.assertFalse((self.builds / 'Intermediates/Plugins/FAQ/Approved/CONV-CINTER').exists())
 
     def test_approved_pack_is_hashed_and_staged(self):
         source = self.faq('CONV-CINTER', 'public', 'approved')
         self.assertEqual(self.run_all()['verified_packs'], 1)
-        stage = self.builds / 'Packs/Plugins/Staged/Browser'
+        stage = self.builds / 'Intermediates/Plugins/FAQ/Approved'
         self.assertEqual(json.loads((stage / 'catalog.json').read_text())['packs'][0]['id'], 'CONV-CINTER')
         self.assertEqual((stage / 'CONV-CINTER/RAG/faq.json').read_bytes(), source.read_bytes())
         (stage / 'CONV-CINTER/RAG/faq.json').write_text('tampered')
@@ -148,10 +478,10 @@ class PluginsLifecycleTests(unittest.TestCase):
     def test_generated_rag_joins_review_pack_never_browser_stage(self):
         self.add_generated_rag(count=3)
         self.assertEqual(self.run_all()['verified_review_rags'], 1)
-        review = self.builds / 'Packs/Plugins/Review/CONV-CINTER/RAG'
+        review = self.builds / 'Intermediates/Plugins/FAQ/Review/CONV-CINTER/RAG'
         self.assertTrue((review / 'records.jsonl').is_file())
-        self.assertEqual(json.loads((self.builds / 'Packs/Plugins/Review/review-rags.json').read_text())['rags'][0]['record_count'], 3)
-        self.assertFalse((self.builds / 'Packs/Plugins/Staged/Browser/CONV-CINTER').exists())
+        self.assertEqual(json.loads((self.builds / 'Intermediates/Plugins/FAQ/Review/review-rags.json').read_text())['rags'][0]['record_count'], 3)
+        self.assertFalse((self.builds / 'Intermediates/Plugins/FAQ/Approved/CONV-CINTER').exists())
         (review / 'records.jsonl').write_text('tampered')
         with self.assertRaisesRegex(RuntimeError, 'review hash mismatch'):
             lifecycle.test(self.repo, self.builds, scope='browser')
@@ -180,7 +510,7 @@ class PluginsLifecycleTests(unittest.TestCase):
         ])
         lifecycle.stage(self.repo, self.builds, scope='browser')
         self.assertEqual(lifecycle.test(self.repo, self.builds, scope='browser')['verified_review_rags'], 2)
-        self.assertEqual(json.loads((self.builds / 'Packs/Plugins/Staged/Browser/catalog.json').read_text())['packs'], [])
+        self.assertEqual(json.loads((self.builds / 'Intermediates/Plugins/FAQ/Approved/catalog.json').read_text())['packs'], [])
 
     def test_faq_approval_does_not_publish_unreviewed_rag(self):
         self.faq('CONV-CINTER', 'public', 'approved')
@@ -188,9 +518,9 @@ class PluginsLifecycleTests(unittest.TestCase):
         result = self.run_all()
         self.assertEqual(result['verified_packs'], 1)
         self.assertEqual(result['verified_review_rags'], 1)
-        self.assertFalse((self.builds / 'Packs/Plugins/Built/CONV-CINTER/RAG/records.jsonl').exists())
-        self.assertFalse((self.builds / 'Packs/Plugins/Staged/Browser/CONV-CINTER/RAG/records.jsonl').exists())
-        self.assertTrue((self.builds / 'Packs/Plugins/Review/CONV-CINTER/RAG/records.jsonl').is_file())
+        self.assertFalse((self.builds / 'Intermediates/Plugins/FAQ/Built/CONV-CINTER/RAG/records.jsonl').exists())
+        self.assertFalse((self.builds / 'Intermediates/Plugins/FAQ/Approved/CONV-CINTER/RAG/records.jsonl').exists())
+        self.assertTrue((self.builds / 'Intermediates/Plugins/FAQ/Review/CONV-CINTER/RAG/records.jsonl').is_file())
 
     def test_corrupt_generated_rag_is_rejected_before_build(self):
         self.add_generated_rag(corrupt=True)
@@ -200,19 +530,19 @@ class PluginsLifecycleTests(unittest.TestCase):
     def test_rag_review_output_is_reconciled_when_source_disappears(self):
         self.add_generated_rag()
         self.run_all()
-        self.assertTrue((self.builds / 'Packs/Plugins/Review/CONV-CINTER/RAG/records.jsonl').exists())
+        self.assertTrue((self.builds / 'Intermediates/Plugins/FAQ/Review/CONV-CINTER/RAG/records.jsonl').exists())
         shutil.rmtree(self.builds / 'Templates/RAG/cinter')
         self.assertEqual(self.run_all()['verified_review_rags'], 0)
-        self.assertFalse((self.builds / 'Packs/Plugins/Review/CONV-CINTER/RAG/records.jsonl').exists())
+        self.assertFalse((self.builds / 'Intermediates/Plugins/FAQ/Review/CONV-CINTER/RAG/records.jsonl').exists())
 
     def test_repeat_build_has_no_stale_packs(self):
         self.faq('CONV-CINTER', 'public', 'approved')
         self.run_all()
         self.faq('CONV-CINTER', 'public-review', 'starter-not-reviewed-against-rag')
         self.run_all()
-        self.assertFalse((self.builds / 'Packs/Plugins/Built/CONV-CINTER').exists())
-        self.assertFalse((self.builds / 'Packs/Plugins/Staged/Browser/CONV-CINTER').exists())
-        self.assertTrue((self.builds / 'Packs/Plugins/Review/CONV-CINTER').exists())
+        self.assertFalse((self.builds / 'Intermediates/Plugins/FAQ/Built/CONV-CINTER').exists())
+        self.assertFalse((self.builds / 'Intermediates/Plugins/FAQ/Approved/CONV-CINTER').exists())
+        self.assertTrue((self.builds / 'Intermediates/Plugins/FAQ/Review/CONV-CINTER').exists())
 
 
 
@@ -240,24 +570,201 @@ class OwnerCutoverTest(unittest.TestCase):
             self.assertTrue(tasks)
             for task in tasks:
                 self.assertTrue(task['exists'], task['source'])
-                self.assertNotIn(task['source'], seen)
-                seen.add(task['source'])
+                identity = (task['source'], phase)
+                self.assertNotIn(identity, seen)
+                seen.add(identity)
                 self.assertFalse('CinterForgeServer/cf/build_cinterforge' in task['source'])
 
     def test_setup_does_not_require_deferred_creative_suite_source_catalog(self):
         production = load_production()
         tasks = production.plan('setup', WORKSPACE / 'Builds')
         self.assertNotIn('data-sources', [task['name'] for task in tasks])
-        self.assertIn('registry', [task['name'] for task in tasks])
+        self.assertEqual([task['name'] for task in tasks], [
+            'assistant-source', 'template-source', 'acquisition', 'registry',
+            'assistant-rags', 'topic-rags', 'card-model',
+        ])
+        self.assertIn('--no-upload', tasks[3]['command'])
+        self.assertIn('prepare', tasks[-1]['command'])
+        self.assertNotIn('prepare-builtins', tasks[-1]['command'])
         self.assertTrue((PLUGIN_ROOT / 'pipeline/setup/dataSources/data_sources.csv').is_file())
 
     def test_build_calls_canonical_asset_owner_once_without_nested_setup(self):
         production = load_production()
         tasks = production.plan('build', WORKSPACE / 'Builds')
-        self.assertEqual([task['name'] for task in tasks], ['card-and-pack-assets'])
+        self.assertEqual([task['name'] for task in tasks], ['if-project-products', 'card-and-pack-assets'])
+        self.assertEqual(tasks[0]['runtime'], 'Server RuntimeEnv')
+        self.assertEqual(tasks[0]['command'][2], 'build')
+        self.assertIn('Tools/InteractiveFiction/build_projects.py', tasks[0]['source'])
+        tasks = tasks[1:]
         self.assertIn('--skip-rags', tasks[0]['command'])
         self.assertNotIn('--skip-packs', tasks[0]['command'])
         self.assertNotIn('--skip-mods', tasks[0]['command'])
+
+    def test_if_project_failure_stops_card_build_and_cleans_runtime(self):
+        production = load_production()
+        with tempfile.TemporaryDirectory() as tmp:
+            builds = Path(tmp)
+            archive = builds / 'RuntimeEnv.zip'
+            with mock.patch.object(production, 'card_runtime', return_value=(archive, 'python/bin/cinter-python')), \
+                 mock.patch.object(production, '_extract_runtime') as extract, \
+                 mock.patch.object(production, '_run_runtime_task', return_value=23) as run:
+                with self.assertRaisesRegex(RuntimeError, "if-project-products.*23"):
+                    production.execute('build', builds)
+                self.assertEqual(run.call_count, 1)
+                self.assertEqual(run.call_args.args[1].name, 'build_projects.py')
+                self.assertFalse(extract.call_args.args[1].exists())
+                report = json.loads((builds / 'Intermediates/Plugins/OwnerCutover/build.json').read_text())
+                self.assertEqual(report['remaining'], ['card-and-pack-assets'])
+
+    def test_if_project_build_and_cards_share_one_runtime(self):
+        production = load_production()
+        with tempfile.TemporaryDirectory() as tmp:
+            builds = Path(tmp)
+            archive = builds / 'RuntimeEnv.zip'
+            with mock.patch.object(production, 'card_runtime', return_value=(archive, 'python/bin/cinter-python')), \
+                 mock.patch.object(production, '_extract_runtime') as extract, \
+                 mock.patch.object(production, '_run_runtime_task', return_value=0) as run:
+                result = production.execute('build', builds)
+                self.assertTrue(result['ok'])
+                self.assertEqual(extract.call_count, 1)
+                self.assertEqual([call.args[1].name for call in run.call_args_list],
+                                 ['build_projects.py', 'generate_build_assets.py'])
+                self.assertEqual(run.call_args_list[0].args[0], run.call_args_list[1].args[0])
+                self.assertFalse(extract.call_args.args[1].exists())
+
+    def test_runtime_cleanup_removes_late_macos_metadata(self):
+        production = load_production()
+        with tempfile.TemporaryDirectory() as tmp:
+            scratch = Path(tmp) / 'runtime-producer-test'
+            scratch.mkdir()
+            (scratch / 'runtime.bin').write_bytes(b'runtime')
+            original_rmdir = os.rmdir
+            injected = False
+
+            def rmdir(path, *args, **kwargs):
+                nonlocal injected
+                if Path(path) == scratch and not injected:
+                    injected = True
+                    (scratch / '.DS_Store').write_bytes(b'finder')
+                    (scratch / '._runtime.bin').write_bytes(b'appledouble')
+                    raise OSError(errno.ENOTEMPTY, 'Directory not empty', str(path))
+                return original_rmdir(path, *args, **kwargs)
+
+            with mock.patch.object(os, 'rmdir', side_effect=rmdir):
+                production._remove_runtime_scratch(scratch)
+            self.assertTrue(injected)
+            self.assertFalse(scratch.exists())
+
+    def test_runtime_cleanup_reports_unexpected_late_files(self):
+        production = load_production()
+        with tempfile.TemporaryDirectory() as tmp:
+            scratch = Path(tmp) / 'runtime-producer-test'
+            scratch.mkdir()
+            original_rmdir = os.rmdir
+            injected = False
+
+            def rmdir(path, *args, **kwargs):
+                nonlocal injected
+                if Path(path) == scratch and not injected:
+                    injected = True
+                    (scratch / 'active-worker.log').write_text('unexpected writer')
+                    raise OSError(errno.ENOTEMPTY, 'Directory not empty', str(path))
+                return original_rmdir(path, *args, **kwargs)
+
+            with mock.patch.object(os, 'rmdir', side_effect=rmdir):
+                with self.assertRaisesRegex(OSError, 'remaining entries: active-worker.log'):
+                    production._remove_runtime_scratch(scratch)
+            self.assertTrue((scratch / 'active-worker.log').is_file())
+
+    def test_if_producers_resolve_without_server_source_checkout(self):
+        # Model the RuntimeEnv source payload (not a native executable archive).
+        # Plugins owns only pack code, and the fixture contains no Server checkout.
+        source = PLUGIN_ROOT / 'Tools/InteractiveFiction'
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            local = workspace / 'CinterForgePlugins/Tools/InteractiveFiction'
+            shutil.copytree(source, local)
+            self.assertFalse((local / 'cf').exists())
+            self.assertFalse((local / 'ServerSDK').exists())
+            self.assertFalse((workspace / 'CinterForgeServer').exists())
+            builds = workspace / 'Builds'
+            projects = workspace / 'Projects'
+            projects.mkdir()
+            toolchain = builds / 'Intermediates/Plugins/runtime-fixture/python/iftoolchain'
+            server = toolchain / 'CinterForgeServer'
+            original = WORKSPACE / 'CinterForgeServer'
+            for sub in ('cf/ifserver', 'cf/io', 'cf/imaging',
+                        'cf/build_cinterforge/interactiveFiction',
+                        'cf/build_cinterforge/runtime', 'cf/build_cinterforge/common',
+                        'cf/build_cinterforge/input', 'cf/build_cinterforge/publishing'):
+                shutil.copytree(original / sub, server / sub,
+                                ignore=shutil.ignore_patterns('__pycache__', '*.pyc', '.DS_Store', '.git'),
+                                copy_function=os.link)
+            for relative in ('cf/__init__.py', 'cf/runtime/if_runtime.py',
+                             'ServerSDK/Common/InteractiveFiction/StoryEntities.py'):
+                target = server / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(original / relative, target)
+            shutil.copy2(original / 'ServerSDK/Common/InteractiveFiction/if_titles.json',
+                         server / 'cf/runtime/if_titles.json')
+            (toolchain / 'Tools').mkdir()
+            (toolchain / 'Tools/manifest.json').write_text('{}')
+            code = """
+import sys
+from pathlib import Path
+local, workspace, builds, projects, toolchain = map(Path, sys.argv[1:])
+sys.path.insert(0, str(local))
+import build_projects
+server = build_projects.configure(builds, toolchain)
+from cf.io.CinterIO import cinterforgeSourceRootPath, cinterforgeBuildsRootPath
+from cf.ifserver.data.project_paths import story_root
+from cf.build_cinterforge.interactiveFiction import lifecycle
+from cf.ifserver.maintenance import update_data, solution_validation
+from cf.build_cinterforge.common.input_csv import family_exists
+from pack_producers import build_if_packs, stage_if_story_products, terminal_play
+from pack_producers import build_if_story_pack_bundle, build_if_product_bundle, if_starter_resource_sync
+from pack_producers.thumbnails import sync_authored_thumbnails
+assert build_projects.WORKSPACE == workspace
+assert cinterforgeSourceRootPath() == server
+assert cinterforgeBuildsRootPath() == builds
+assert story_root() == projects
+assert build_if_packs._registry(workspace)
+assert stage_if_story_products._registry(server)
+assert family_exists(server / 'cf/build_cinterforge/input/Interactive Fiction.csv')
+for module in (lifecycle, update_data, solution_validation):
+    assert Path(module.__file__).is_relative_to(server), module.__file__
+for module in (build_if_packs, stage_if_story_products, terminal_play, build_if_story_pack_bundle,
+               build_if_product_bundle, if_starter_resource_sync):
+    assert Path(module.__file__).is_relative_to(local / 'pack_producers'), module.__file__
+# Use real local Pack archive generation and verify a changed authored asset
+# changes the archive. This is not a compiler or native environment test.
+project = projects / 'STORY-Fixture'
+for name in ('Runtime', 'Story', 'Style', 'Media'):
+    (project / 'Game' / name).mkdir(parents=True)
+(project / 'Game/index.html').write_text('<html>Fixture</html>')
+(project / 'Game/Story/story.json').write_text('{}')
+art = workspace / 'CinterForgePlugins/Assistants/Agatha Assistant/Packs/STORY-Fixture/thumbnail.png'
+art.parent.mkdir(parents=True)
+art.write_bytes(b'original artwork')
+assert sync_authored_thumbnails(workspace, projects) == [project / 'thumbnail.png']
+assert (project / 'thumbnail.png').read_bytes() == b'original artwork'
+starter = builds / 'Starter'; starter.mkdir(parents=True)
+out = builds / 'Packs'
+first = build_if_story_pack_bundle.build(projects, starter, out)
+build_if_story_pack_bundle.validate_bundle(out)
+second = build_if_story_pack_bundle.build(projects, starter, out)
+assert first['archives'][0]['sha256'] == second['archives'][0]['sha256']
+(project / 'Game/Story/story.json').write_text('{"changed":true}')
+third = build_if_story_pack_bundle.build(projects, starter, out)
+assert first['archives'][0]['sha256'] != third['archives'][0]['sha256']
+build_if_story_pack_bundle.validate_bundle(out)
+"""
+            env = os.environ.copy()
+            env.update(CINTERFORGE_PROJECTS_ROOT=str(projects))
+            result = subprocess.run([sys.executable, '-B', '-I', '-c', code, str(local),
+                                     str(workspace), str(builds), str(projects), str(toolchain)],
+                                    cwd=workspace, env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_explicit_svg_entrypoint_loads_without_retired_psd_imports(self):
         import subprocess
@@ -302,6 +809,102 @@ class OwnerCutoverTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('--no-upload', result.stdout)
         self.assertIn('--source-root', result.stdout)
+
+    def test_pokemon_registry_generation_only_refreshes_prices_on_request(self):
+        import asyncio
+        import csv
+        from types import ModuleType, SimpleNamespace
+        from pipeline.setup.registry import create_registry
+
+        # Isolate the actual Pokemon producer from unrelated image and Excel
+        # dependencies: the test exercises the real CSV and cache reader.
+        shared_uci = ModuleType('cf.io.CinterUCI')
+        shared_uci.UCI = shared_uci.CardInfo = shared_uci.write_all_values = mock.Mock()
+        spec = importlib.util.spec_from_file_location(
+            'pokemon_price_acceptance', PLUGIN_ROOT / 'pipeline/setup/registry/pokemon.py')
+        pokemon = importlib.util.module_from_spec(spec)
+        with mock.patch.dict(sys.modules, {'cf.io.CinterUCI': shared_uci,
+                                            'dload': ModuleType('dload')}):
+            spec.loader.exec_module(pokemon)
+
+        parser = create_registry.build_parser()
+        scheduled = parser.parse_args(['--scheduled_update', 'True'])
+        create_registry.apply_scheduled_update_defaults(scheduled)
+        cases = [
+            ('setup', parser.parse_args(['--no-upload', 'True']), False, False),
+            ('force-local', parser.parse_args(['--force', 'True']), False, False),
+            ('explicit-false', parser.parse_args(['--update_pokemon_prices', 'False']), False, False),
+            ('explicit-refresh', parser.parse_args(['--update_pokemon_prices']), True, False),
+            ('scheduled', scheduled, True, True),
+        ]
+        with tempfile.TemporaryDirectory(prefix='pokemon-prices-') as temp:
+            root = Path(temp)
+            cache = root / 'prices.jsonl'
+            cache.write_text(json.dumps({'id': 'base1-1', 'tcgplayer': {
+                'updatedAt': '2026/12/01', 'prices': {'normal': {'low': 2.5}}}}) + '\n')
+            sets = [{'id': 'base1', 'name': 'Base', 'releaseDate': '1999/01/09',
+                     'cards': [{'id': 'base1-1', 'name': 'Test Card', 'number': '1'}]}]
+            for name, args, refresh, force in cases:
+                with self.subTest(name=name), \
+                     mock.patch.object(pokemon, 'my_registry_folder', str(root)), \
+                     mock.patch.object(pokemon, 'POKEMON_PRICE_CACHE_JSONL', str(cache)), \
+                     mock.patch.object(pokemon, '_pokemon_source_sets_with_cards', return_value=sets), \
+                     mock.patch.object(pokemon, 'parse_pokemon', new=mock.AsyncMock(return_value=[])), \
+                     mock.patch.object(pokemon, '_write_pokemon_excel_files'), \
+                     mock.patch.object(pokemon, 'update_pokemon_price_cache_from_api') as updater:
+                    asyncio.run(pokemon.Pokemon(args).generate_excel(SimpleNamespace(machineName='test')))
+                    if refresh:
+                        updater.assert_called_once_with(force=force, page_size=250)
+                    else:
+                        updater.assert_not_called()
+                    with (root / 'POKEMN/Prices.csv').open(newline='') as stream:
+                        prices = list(csv.DictReader(stream))
+                    self.assertEqual(len(prices), 1)
+                    self.assertEqual(prices[0]['Price'], '2.50')
+                    self.assertTrue((root / 'POKEMN/Cards.csv').is_file())
+
+    def test_registry_cron_uses_native_logs_and_current_producer(self):
+        import shlex
+        with tempfile.TemporaryDirectory(prefix='registry-log-') as temp:
+            native = Path(temp) / 'Application Support' / 'CinterForge'
+            env = dict(os.environ, CINTERFORGE_ROOT=str(native),
+                       PYTHONDONTWRITEBYTECODE='1')
+            script = PLUGIN_ROOT / 'pipeline/setup/registry/create_registry.py'
+            code = ('import sys; sys.path.insert(0, sys.argv[1]); '
+                    'from pipeline.setup.registry.create_registry import _cron_line_for_registry_update; '
+                    'print(_cron_line_for_registry_update())')
+            result = subprocess.run([sys.executable, '-B', '-c', code, str(PLUGIN_ROOT)],
+                                    env=env, cwd=WORKSPACE, capture_output=True, text=True, check=True)
+            log = native / 'Logs/CinterForgePlugins/Registry/registry_cron.log'
+            self.assertIn(str(script), result.stdout)
+            self.assertIn(shlex.quote(str(log)), result.stdout)
+            self.assertTrue(log.parent.is_dir())
+            self.assertNotIn('CIIData', result.stdout)
+
+    def test_minecraft_datagen_writes_logs_outside_builds(self):
+        from craftmaster import build_minecraft_rag as minecraft
+        import xml.etree.ElementTree as ET
+        with tempfile.TemporaryDirectory(prefix='rag-log-') as temp:
+            root = Path(temp)
+            native = root / 'Application Support' / 'CinterForge'
+            runtime = root / 'Builds/CraftMaster/Minecraft'
+            output = root / 'Builds/RAG/minecraft/datagen'
+            with mock.patch.dict(os.environ, {'CINTERFORGE_ROOT': str(native)}):
+                log_dir = minecraft.logs_root(WORKSPACE) / 'Minecraft'
+                def java(command, *, cwd, stdout, stderr, text):
+                    self.assertEqual(cwd, runtime)
+                    self.assertEqual(Path(stdout.name).parent, log_dir)
+                    config = runtime / 'CinterForge-datagen-log4j2.xml'
+                    self.assertIn('-Dlog4j.configurationFile=' + config.as_uri(), command)
+                    self.assertEqual([app.tag for app in ET.parse(config).find('Appenders')], ['Console'])
+                    stdout.write('native tool output')
+                    (output / 'generated.json').write_text('{}')
+                    return subprocess.CompletedProcess(command, 0)
+                with mock.patch.object(minecraft.subprocess, 'run', side_effect=java):
+                    self.assertTrue(minecraft.run_datagen('java', root/'server.jar', output,
+                                                          runtime_root=runtime, log_dir=log_dir))
+            self.assertEqual((log_dir/'datagen_attempt_1.log').read_text(), 'native tool output')
+            self.assertFalse(list((root/'Builds').rglob('*.log')))
 
     def test_rag_cache_uses_actual_server_transport(self):
         import subprocess
@@ -358,7 +961,8 @@ def mixed_catalog(tmp_path):
               'canonical_graph_relative_path': graph.relative_to(catalog.parent).as_posix()}]
     for sid in ('STORY-CraftMaster-University', 'STORY-Dracula', 'STORY-Lets-All-Go-to-the-Lobby'):
         # Exercise the real sealed Story payloads shipped in the uploaded Projects.
-        source = WORKSPACE / 'Builds' / 'InteractiveFiction' / 'Projects' / sid / 'Game' / 'Story'
+        from cf.ifserver.data.project_paths import story_root
+        source = story_root() / sid / 'Game' / 'Story'
         receipt = json.loads((source / 'candidate.json').read_text())
         identity = digest(source / 'candidate.json')
         item = {'story_id': sid, 'title': sid, 'runtime_format': '.ulx',
@@ -400,7 +1004,7 @@ def test_fingerprint_includes_exact_evidence(mixed_catalog):
     with patch('build_all_rags._repo_root_from', return_value=repo):
         selected = _topic_source_paths(rag_root, 'agatha', mapping)
     assert set(paths).issubset(selected)
-    assert not any('DLC/Models' in str(path) for path in selected)
+    assert not any('Models' in str(path) for path in selected)
 
 
 def test_corrupt_semantic_fails(mixed_catalog):

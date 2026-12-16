@@ -41,6 +41,32 @@ class SvgProductPipelineTest(unittest.TestCase):
         with self.assertRaises(SystemExit):
             producer._pack_template_svg_from_spec(WORKSPACE, {"template_path": face})
 
+    def test_diagnostic_reports_use_native_logs_not_builds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            builds = root / "Builds"
+            native = root / "Native"
+            # Path-only fixture: no Card payloads are read by this test.
+            from types import ModuleType
+            uci = ModuleType("cf.io.CinterUCI")
+            uci._read_embedded_payload_blocks_from_card = lambda *_: self.fail("Unexpected Card read")
+            uci._v3_asset_manifest_from_blocks = lambda *_: self.fail("Unexpected Card manifest read")
+            with (patch.dict("os.environ", {"CINTERFORGE_ROOT": str(native)}),
+                  patch.object(producer, "builds_root", return_value=builds),
+                  patch.dict(sys.modules, {"cf.io.CinterUCI": uci})):
+                report = producer.write_build_asset_report(
+                    root, {"templates": ["Example"]}, include_requirements=False)
+                payload_report = producer.write_universal_payload_report(root, {})
+                manifests = producer.build_manifests_root(root)
+            logs = native / "Logs/CinterForgePlugins/Manifest"
+            self.assertEqual(report, logs / "build_asset_report.md")
+            self.assertEqual(payload_report, logs / "asset_payload_report.json")
+            self.assertEqual(json.loads((logs / "build_asset_manifest.json").read_text())["outputs"],
+                             {"templates": ["Example"]})
+            self.assertEqual(json.loads(payload_report.read_text())["cards_total"], 0)
+            self.assertEqual(manifests, builds / "Packs/Manifest")
+            self.assertFalse((builds / "Manifest").exists())
+
     def test_resolution_rejects_missing_and_duplicate_ids(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -60,7 +86,8 @@ class SvgProductPipelineTest(unittest.TestCase):
 
     def test_lobby_archive_and_raster(self):
         svg = producer._canonical_product_svg(WORKSPACE, LOBBY)
-        game = WORKSPACE / "Builds/InteractiveFiction/Projects/STORY-Lets-All-Go-to-the-Lobby/Game"
+        from cf.ifserver.data.project_paths import story_root
+        game = story_root() / "STORY-Lets-All-Go-to-the-Lobby/Game"
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             archive = root / "Lobby.zip"
@@ -69,8 +96,13 @@ class SvgProductPipelineTest(unittest.TestCase):
             self.assertTrue(producer._write_pack_zip_if_changed(
                 archive, metadata, [], play_payloads=payload, template_svg=svg))
             digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-            self.assertFalse(producer._write_pack_zip_if_changed(
-                archive, metadata, [], play_payloads=payload, template_svg=svg))
+            original_zip = zipfile.ZipFile
+            def read_only_zip(path, mode="r", *args, **kwargs):
+                self.assertEqual(mode, "r", "Clean Pack must not open a ZIP writer")
+                return original_zip(path, mode, *args, **kwargs)
+            with patch.object(producer.zipfile, "ZipFile", side_effect=read_only_zip):
+                self.assertFalse(producer._write_pack_zip_if_changed(
+                    archive, metadata, [], play_payloads=payload, template_svg=svg))
             self.assertEqual(digest, hashlib.sha256(archive.read_bytes()).hexdigest())
             producer._validate_pack_payload_archive(archive, svg, [])
             with zipfile.ZipFile(archive) as z:
@@ -154,7 +186,11 @@ class SvgProductPipelineTest(unittest.TestCase):
             template = builds / "Templates/Output" / (LOBBY + ".jpg")
             template.parent.mkdir(parents=True)
             Image.new("RGB", (10, 10), "white").save(template)
-            game = builds / "InteractiveFiction/Projects/STORY-Lets-All-Go-to-the-Lobby/Game"
+            game = root / "CinterForge/Projects/STORY-Lets-All-Go-to-the-Lobby/Game"
+            env = patch.dict("os.environ", {"CINTERFORGE_ROOT": str(root / "CinterForge"),
+                                             "CINTERFORGE_PROJECTS_ROOT": ""})
+            env.start()
+            self.addCleanup(env.stop)
             game.mkdir(parents=True)
             (game / "index.html").write_text("<html>Story fixture</html>")
 
@@ -171,12 +207,29 @@ class SvgProductPipelineTest(unittest.TestCase):
                 "cinterforge_safe_uci_identifier": lambda text, length: text[:length],
                 "_safe_mtime": lambda path: Path(path).stat().st_mtime if Path(path).exists() else 0,
                 "_embed_product_svg": lambda *args: None,
+                "_read_card_json": lambda *args: {"uci": "fixture-1"},
                 "_write_pack_payload_card": fixture_payload,
             }
             with ExitStack() as stack:
                 for name, replacement in boundaries.items():
                     stack.enter_context(patch.object(producer, name, replacement))
                 output = producer.generate_packs(root)
+                products = output["zips"] + output["cards"] + output["payload_cards"]
+                hashes = [hashlib.sha256(path.read_bytes()).hexdigest() for path in products]
+                with patch.object(producer, "_render_product_svg", side_effect=AssertionError("Clean Pack rerendered")), \
+                     patch.object(producer, "_write_pack_payload_card", side_effect=AssertionError("Clean Pack re-embedded")):
+                    producer.generate_packs(root)
+                self.assertEqual(hashes, [hashlib.sha256(path.read_bytes()).hexdigest() for path in products])
+                # Actual content change with the same length and unchanged mtime.
+                import os
+                index = game / "index.html"
+                before = index.stat()
+                index.write_text("<html>STORY fixture</html>")
+                os.utime(index, ns=(before.st_atime_ns, before.st_mtime_ns))
+                producer.generate_packs(root)
+                self.assertNotEqual(hashes[0], hashlib.sha256(products[0].read_bytes()).hexdigest())
+                with zipfile.ZipFile(products[0]) as archive:
+                    self.assertEqual(archive.read("Play/STORY-Lets-All-Go-to-the-Lobby/index.html"), index.read_bytes())
             manifest = json.loads(Path(output["manifest"]).read_text())
             self.assertEqual(manifest["count"], 1)
             self.assertEqual(manifest["packs"][0]["content_id"], LOBBY)
@@ -212,7 +265,7 @@ class SvgProductPipelineTest(unittest.TestCase):
             self.assertTrue(verify_template_selection(builds, wrong, full_build=True))
             self.assertEqual(before, dirty.read_bytes())
             tasks = production.plan("test", builds)
-            self.assertIn("--full-build", tasks[0]["command"])
+            self.assertIn("--full-build", next(task for task in tasks if task["name"] == "asset-validation")["command"])
 
     def test_dirty_rag_cannot_select_retired_template(self):
         from assets import select_dirty_asset_targets as dirty
@@ -249,7 +302,7 @@ class SvgProductPipelineTest(unittest.TestCase):
             builds = root / "Builds"
             entries = []
             for identity in ("PACK-FORGE-One", "PACK-FORGE-Two"):
-                source = builds / "Models" / identity / "Cards" / (identity + ".jpg")
+                source = builds / "Packs" / "Built" / identity / "Cards" / (identity + ".jpg")
                 source.parent.mkdir(parents=True)
                 Image.new("RGB", (8, 8), "blue").save(source, "JPEG")
                 entries.append({"content_id": identity, "pack_name": identity,
@@ -264,15 +317,15 @@ class SvgProductPipelineTest(unittest.TestCase):
             for path in paths:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(json.dumps(canonical))
-            distribution = builds / "Manifest/pack_dlc_manifest.json"
+            distribution = builds / "Packs/Manifest/pack_dlc_manifest.json"
             distribution.parent.mkdir(parents=True)
             distribution.write_text(json.dumps({"schema": "cinterforge.pack_dlc_manifest.v1",
                                                 "packs": entries, "unavailable_packs": unavailable}))
             with patch.object(sys, "argv", ["stage_steam_packs.py", "prepare", "--builds-root", str(builds)]), \
-                 patch.object(stage_steam_packs, "steam_install", side_effect=AssertionError("Steam lookup")):
+                 patch.object(stage_steam_packs, "application_install", side_effect=AssertionError("Install root lookup")):
                 stage_steam_packs.main()
             self.assertTrue(verify_staged_products(builds, root)["ok"])
-            staged = builds / "SteamPipe/Packs/PACK-FORGE-One.jpg"
+            staged = builds / "Packs/Staged/PACK-FORGE-One.jpg"
             with staged.open("ab") as stream:
                 stream.write(b"unexpected bytes")
             self.assertFalse(verify_staged_products(builds, root)["ok"])
@@ -284,7 +337,7 @@ class SvgProductPipelineTest(unittest.TestCase):
                     ('Darwin', 'arm64', 'mac', 'arm64', 'python/bin/cinter-python'),
                     ('Linux', 'x86_64', 'linux', 'x64', 'python/bin/cinter-python'),
                     ('Windows', 'AMD64', 'win', 'x64', 'python/python.exe')):
-                stage = builds / 'CinterForgeServer/Staged/0.1.0/Environments' / target / arch
+                stage = builds / 'Applications/CinterForgeServer/Staged/0.1.0/Environments' / target / arch
                 stage.mkdir(parents=True)
                 archive = stage / 'RuntimeEnv.zip'
                 manifest = {'schema': 'cinterforge.python-environment.candidate.v1',
@@ -311,14 +364,13 @@ class SvgProductPipelineTest(unittest.TestCase):
                         production.card_runtime(builds)
 
     def test_card_runtime_child_failure_cleans_scratch(self):
-        from cf.build_cinterforge.runtime import developer_runtime_bundle
         import subprocess
         with tempfile.TemporaryDirectory() as tmp:
             builds = Path(tmp)
             archive = builds / 'RuntimeEnv.zip'
             entry = 'python/bin/cinter-python'
             with patch.object(production, 'card_runtime', return_value=(archive, entry)), \
-                 patch.object(developer_runtime_bundle, '_safe_extract') as extract, \
+                 patch.object(production, '_extract_runtime') as extract, \
                  patch.object(production.subprocess, 'run', return_value=subprocess.CompletedProcess([], 17)) as run:
                 self.assertEqual(production.run_card_assets(builds, ['--templates-only']), 17)
                 scratch = extract.call_args.args[1]

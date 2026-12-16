@@ -436,12 +436,12 @@ def migrate_legacy_duplicated_output(
 ) -> bool:
     """Recover the completed STEP 6A artifact written by the Pass 11 path bug.
 
-    Pass 11 briefly appended Builds/Models to an already-resolved Models
+    Pass 11 briefly appended Builds/Packs/Built to an already-resolved Models
     root.  If that completed artifact exists and validates, migrate only the
     runtime distillation outputs into the corrected directory. This is explicit
     one-time recovery, not a runtime fallback.
     """
-    legacy_dir = model_root / "Builds" / "Models" / "Cinter" / "_construction" / "adapter_distilled"
+    legacy_dir = model_root / "Builds" / "Packs" / "Built" / "Cinter" / "_construction" / "adapter_distilled"
     try:
         if legacy_dir.resolve() == output_dir.resolve():
             return False
@@ -467,12 +467,12 @@ def migrate_legacy_duplicated_output(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Train Cinter adapter against Mitsua's exact native inference conditioning")
-    parser.add_argument("--root", default=str(cinterforgeBuildsRootPath(CINTERFORGE_SOURCE_ROOT) / "Models"))
+    parser.add_argument("--root", default=str(cinterforgeBuildsRootPath(CINTERFORGE_SOURCE_ROOT) / "Packs" / "Built"))
     parser.add_argument("--device", default="auto", choices=("auto", "cpu", "cuda", "mps"))
     parser.add_argument("--cache-root", default=str(cinterforgeBuildsRootPath(CINTERFORGE_SOURCE_ROOT) / "CinterTraining" / "AdapterCache"))
     parser.add_argument("--train-manifest", default=str(cinterforgeBuildsRootPath(CINTERFORGE_SOURCE_ROOT) / "CinterTraining" / "Adapter" / "manifests" / "train.jsonl"))
     parser.add_argument("--validation-manifest", default=str(cinterforgeBuildsRootPath(CINTERFORGE_SOURCE_ROOT) / "CinterTraining" / "Adapter" / "manifests" / "validation.jsonl"))
-    parser.add_argument("--output", default=str(cinterforgeBuildsRootPath(CINTERFORGE_SOURCE_ROOT) / "Models" / "Cinter" / "_construction" / "adapter"))
+    parser.add_argument("--output", default=str(cinterforgeBuildsRootPath(CINTERFORGE_SOURCE_ROOT) / "Packs" / "Built" / "Cinter" / "_construction" / "adapter"))
     parser.add_argument("--steps", type=int, default=6000)
     parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument("--lr", type=float, default=5e-5)

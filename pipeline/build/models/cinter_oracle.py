@@ -573,16 +573,16 @@ def oracle_command(args: argparse.Namespace) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--root", default=str(BUILDS_ROOT / "Models"))
+    parser.add_argument("--root", default=str(BUILDS_ROOT / "Packs" / "Built"))
     parser.add_argument("--device", default="auto", choices=("auto", "cpu", "cuda", "mps"))
     parser.add_argument(
         "--output",
-        default=str(BUILDS_ROOT / "Models" / "Cinter" / "_construction" / "oracle"),
+        default=str(BUILDS_ROOT / "Packs" / "Built" / "Cinter" / "_construction" / "oracle"),
         help="Diagnostic output directory; existing route images may be overwritten",
     )
     parser.add_argument(
         "--v4-adapter",
-        default=str(BUILDS_ROOT / "Models" / "Cinter" / "_construction" / "adapter_distilled" / "adapter.pt"),
+        default=str(BUILDS_ROOT / "Packs" / "Built" / "Cinter" / "_construction" / "adapter_distilled" / "adapter.pt"),
     )
     parser.add_argument(
         "--current-checkpoint",

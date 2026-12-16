@@ -10,14 +10,17 @@ Run --plan to inspect the entire graph without performing acquisition or writes.
 from __future__ import annotations
 
 import argparse
+import errno
 import hashlib
 import platform
+import shutil
 import tempfile
 import zipfile
 import os
 import json
 import subprocess
 import sys
+from contextlib import contextmanager, ExitStack
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -41,6 +44,7 @@ GRAPH: dict[str, tuple[tuple[str, str, tuple[str, ...]], ...]] = {
         ('card-model', 'pipeline/build/models/model_pipeline.py', ('prepare', '--builds', '{builds}')),
     ),
     'build': (
+        ('if-project-products', 'Tools/InteractiveFiction/build_projects.py', ('build', '--builds', '{builds}')),
         # The canonical generator owns SVG template rendering and its per-template
         # fingerprints. The old PSD adapter invoked it twice, and the separate
         # artwork selector's output was never passed to this full Build.
@@ -49,9 +53,11 @@ GRAPH: dict[str, tuple[tuple[str, str, tuple[str, ...]], ...]] = {
          ('--repo-root', '{workspace}', '--skip-rags')),
     ),
     'stage': (
+        ('if-project-stage', 'Tools/InteractiveFiction/build_projects.py', ('stage', '--builds', '{builds}')),
         ('pack-payloads', 'pipeline/stage/stage_steam_packs.py', ('prepare', '--builds-root', '{builds}')),
     ),
     'test': (
+        ('if-project-test', 'Tools/InteractiveFiction/build_projects.py', ('test', '--builds', '{builds}')),
         ('asset-validation', 'pipeline/test/assets/verify_update_assets.py',
          ('--builds-root', '{builds}', '--repo-root', '{workspace}', '--full-build')),
     ),
@@ -81,7 +87,7 @@ def plan(phase: str, builds: Path, topics: tuple[str, ...] = ()) -> list[dict]:
         if name == 'topic-rags' and topics:
             argv.extend(['--topics', *topics])
         executable = 'bash' if source.suffix == '.sh' else sys.executable
-        runtime = 'Server RuntimeEnv' if name == 'card-and-pack-assets' else 'host'
+        runtime = 'Server RuntimeEnv' if name == 'card-and-pack-assets' or name.startswith('if-project-') else 'host'
         result.append({'name': name, 'source': relative, 'owner': 'CinterForgePlugins',
                        'phase': phase, 'exists': source.is_file(), 'runtime': runtime,
                        'command': [executable, str(source), *argv]})
@@ -95,7 +101,7 @@ def card_runtime(builds: Path) -> tuple[Path, str]:
             'amd64': 'x64'}.get(platform.machine().lower())
     if (target, arch) not in {('mac', 'arm64'), ('linux', 'x64'), ('win', 'x64')}:
         raise RuntimeError(f'Unsupported native Card build target: {target}/{arch}')
-    stage = builds / 'CinterForgeServer/Staged/0.1.0/Environments' / target / arch
+    stage = builds / 'Applications/CinterForgeServer/Staged/0.1.0/Environments' / target / arch
     archive = stage / 'RuntimeEnv.zip'
     receipt_path = stage / 'RuntimeEnv.test.json'
     if not archive.is_file() or not receipt_path.is_file():
@@ -123,39 +129,92 @@ def card_runtime(builds: Path) -> tuple[Path, str]:
     return archive, entrypoint
 
 
-def run_card_assets(builds: Path, arguments: list[str]) -> int:
-    """Run one Card producer in the verified relocated environment.
+def _extract_runtime(archive: Path, destination: Path) -> None:
+    """Extract a receipt-verified RuntimeEnv without importing Server sources."""
+    root = destination.resolve()
+    with zipfile.ZipFile(archive) as bundle:
+        for info in bundle.infolist():
+            target = (root / info.filename).resolve()
+            if target != root and root not in target.parents:
+                raise RuntimeError(f"Unsafe RuntimeEnv archive path: {info.filename}")
+            if info.is_dir():
+                target.mkdir(parents=True, exist_ok=True)
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with bundle.open(info) as source, target.open('wb') as output:
+                shutil.copyfileobj(source, output)
+            mode = (info.external_attr >> 16) & 0xFFFF
+            if mode:
+                target.chmod(mode)
 
-    The Server archive already includes Cairo, Pillow, EXIF, fonts and the
-    other Card I/O dependencies. Use the Server extraction implementation;
-    no host pip installation, second environment build, or retained scratch.
+
+def _runtime_environment(scratch: Path) -> dict[str, str]:
+    environment = os.environ.copy()
+    for key in ('PYTHONHOME', 'PYTHONPATH', 'PYTHONUSERBASE', 'VIRTUAL_ENV',
+                'LD_LIBRARY_PATH', 'LD_PRELOAD', 'DYLD_LIBRARY_PATH',
+                'DYLD_FALLBACK_LIBRARY_PATH', 'DYLD_INSERT_LIBRARIES'):
+        environment.pop(key, None)
+    environment.update(PYTHONNOUSERSITE='1', PYTHONDONTWRITEBYTECODE='1',
+                       TMPDIR=str(scratch), TEMP=str(scratch), TMP=str(scratch))
+    return environment
+
+
+def _remove_runtime_scratch(scratch: Path) -> None:
+    """Delete producer scratch; disregard only late-arriving macOS metadata.
+
+    A Finder/AppleDouble entry can appear between rmtree's directory scan and
+    rmdir. Remove that metadata explicitly. Unexpected files or other errors
+    remain fatal, with the surviving filenames in the diagnostic.
     """
-    archive, entrypoint = card_runtime(builds)
-    server = WORKSPACE / 'CinterForgeServer'
-    sys.path.insert(0, str(server))
-    try:
-        from cf.build_cinterforge.runtime.developer_runtime_bundle import _safe_extract
-    finally:
-        sys.path.remove(str(server))
+    def remove_metadata(func, path, exc_info):
+        error = exc_info[1]
+        if func is not os.rmdir or error.errno != errno.ENOTEMPTY:
+            raise error
+        directory = Path(path)
+        remaining = sorted(directory.iterdir(), key=lambda entry: entry.name)
+        if not remaining or any(
+                entry.name not in ('.DS_Store', '__MACOSX')
+                and not entry.name.startswith('._') for entry in remaining):
+            names = ', '.join(entry.name for entry in remaining) or '(none visible)'
+            raise OSError(error.errno, f'RuntimeEnv scratch cleanup: remaining entries: {names}',
+                          str(directory)) from error
+        print(f'[Plugins] Removing late macOS metadata from {directory}: '
+              + ', '.join(entry.name for entry in remaining), flush=True)
+        for entry in remaining:
+            if entry.is_dir() and not entry.is_symlink():
+                shutil.rmtree(entry, onerror=remove_metadata)
+            else:
+                entry.unlink()
+        directory.rmdir()
 
+    shutil.rmtree(scratch, onerror=remove_metadata)
+
+
+@contextmanager
+def _runtime_session(builds: Path):
+    archive, entrypoint = card_runtime(builds)
     scratch_root = builds / 'Intermediates/Plugins'
     scratch_root.mkdir(parents=True, exist_ok=True)
-    source = REPO / 'pipeline/build/assets/generate_build_assets.py'
-    with tempfile.TemporaryDirectory(prefix='card-producer-', dir=scratch_root) as temporary:
-        scratch = Path(temporary)
-        print(f'[Plugins Card Build] Using tested {archive}', flush=True)
-        _safe_extract(archive, scratch)
-        interpreter = scratch / entrypoint
-        command = [str(interpreter), '-B', '-I', str(source), *arguments]
-        environment = os.environ.copy()
-        for key in ('PYTHONHOME', 'PYTHONPATH', 'PYTHONUSERBASE', 'VIRTUAL_ENV',
-                    'LD_LIBRARY_PATH', 'LD_PRELOAD', 'DYLD_LIBRARY_PATH',
-                    'DYLD_FALLBACK_LIBRARY_PATH', 'DYLD_INSERT_LIBRARIES'):
-            environment.pop(key, None)
-        environment.update(PYTHONNOUSERSITE='1', PYTHONDONTWRITEBYTECODE='1',
-                           TMPDIR=str(scratch), TEMP=str(scratch), TMP=str(scratch))
-        print(f'[Plugins Card Build] {interpreter} {source}', flush=True)
-        return subprocess.run(command, cwd=WORKSPACE, env=environment, check=False).returncode
+    scratch = Path(tempfile.mkdtemp(prefix='runtime-producer-', dir=scratch_root))
+    try:
+        print(f'[Plugins] Using tested {archive}', flush=True)
+        _extract_runtime(archive, scratch)
+        yield scratch / entrypoint, _runtime_environment(scratch)
+    finally:
+        _remove_runtime_scratch(scratch)
+
+
+def _run_runtime_task(session, source: Path, arguments: list[str]) -> int:
+    interpreter, environment = session
+    command = [str(interpreter), '-B', '-I', str(source), *arguments]
+    print(f'[Plugins Runtime Build] {interpreter} {source} {" ".join(arguments)}', flush=True)
+    return subprocess.run(command, cwd=WORKSPACE, env=environment, check=False).returncode
+
+
+def run_card_assets(builds: Path, arguments: list[str]) -> int:
+    """Run a standalone Card producer using the tested native RuntimeEnv."""
+    with _runtime_session(builds) as session:
+        return _run_runtime_task(session, REPO / 'pipeline/build/assets/generate_build_assets.py', arguments)
 
 
 def execute(phase: str, builds: Path, topics: tuple[str, ...] = ()) -> dict:
@@ -171,20 +230,24 @@ def execute(phase: str, builds: Path, topics: tuple[str, ...] = ()) -> dict:
               str(WORKSPACE / 'CinterForgeServer'),
               str(WORKSPACE / 'CinterForgeServer/cf/build_cinterforge')]
     environment['PYTHONPATH'] = os.pathsep.join([*shared, environment.get('PYTHONPATH', '')])
-    for task in tasks:
-        if not task['exists']:
-            print(f"[Plugins {phase}][FATAL] Missing producer source: {REPO / task['source']}", file=sys.stderr, flush=True)
-            task['returncode'] = 127
-        elif task['name'] == 'card-and-pack-assets':
-            task['returncode'] = run_card_assets(builds, task['command'][2:])
-        else:
-            print(f"[Plugins {phase}] {task['name']}: {' '.join(task['command'])}", flush=True)
-            task['returncode'] = subprocess.run(task['command'], cwd=WORKSPACE, env=environment, check=False).returncode
-        completed.append(task)
-        if task['returncode']:
-            # Preserve the partial report at the first failing producer. Subsequent
-            # passes fix the moved implementation rather than hiding failures.
-            break
+    with ExitStack() as stack:
+        session = None
+        for task in tasks:
+            if not task['exists']:
+                print(f"[Plugins {phase}][FATAL] Missing producer source: {REPO / task['source']}", file=sys.stderr, flush=True)
+                task['returncode'] = 127
+            elif task['runtime'] == 'Server RuntimeEnv':
+                if session is None:
+                    session = stack.enter_context(_runtime_session(builds))
+                task['returncode'] = _run_runtime_task(session, REPO / task['source'], task['command'][2:])
+            else:
+                print(f"[Plugins {phase}] {task['name']}: {' '.join(task['command'])}", flush=True)
+                task['returncode'] = subprocess.run(task['command'], cwd=WORKSPACE, env=environment, check=False).returncode
+            completed.append(task)
+            if task['returncode']:
+                # Preserve the partial report at the first failing producer. Subsequent
+                # passes fix the moved implementation rather than hiding failures.
+                break
     report = {'schema': 'cinterforge.plugins.owner-cutover.v1', 'phase': phase,
               'ok': len(completed) == len(tasks) and all(t['returncode'] == 0 for t in completed),
               'completed': completed, 'remaining': [t['name'] for t in tasks[len(completed):]]}

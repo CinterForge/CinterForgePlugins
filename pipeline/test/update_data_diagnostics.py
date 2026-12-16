@@ -39,7 +39,7 @@ def create_archive(builds_root, log_path, exit_code, mode="data"):
     # model weights, registry databases, card payloads, or authored sources.
     directories = [
         builds_root / "Intermediates" / "Dirty",
-        builds_root / "Models" / "Catalog",
+        builds_root / "Packs" / "Built" / "Catalog",
         builds_root / "Registry",
         builds_root / "RAG",
         builds_root / "Manifest",

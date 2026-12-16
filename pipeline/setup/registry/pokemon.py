@@ -866,12 +866,17 @@ class Pokemon:
     uci_data = await parse_pokemon(cinter, max_cards=limit)
     print("Converting Pokemon data to Excel files...")
     _write_pokemon_excel_files(uci_data)
-    # Regenerating the Pokemon Excel/registry artifacts must refresh the price
-    # cache in the same pass.  The cache updater still skips a completed refresh
-    # from today unless --force is active.
-    force_prices = _flag_enabled(getattr(self.args, "force", False)) if getattr(self, "args", None) is not None else False
-    print(f"Pokemon Excel generation includes price refresh (force={force_prices})")
-    write_pokemon_complete_registry_artifacts(max_cards=limit, update_prices=True, force_price_refresh=force_prices)
+    # Local registry preparation consumes cached prices. Only explicit price
+    # maintenance (including the scheduled update) may contact PokemonTCG.io.
+    update_prices = _flag_enabled(getattr(self.args, "update_pokemon_prices", False))
+    force_prices = update_prices and _flag_enabled(getattr(self.args, "force", False))
+    if update_prices:
+      print(f"Pokemon Excel generation includes requested price refresh (force={force_prices})")
+    else:
+      print("Pokemon Excel generation uses cached prices; live price refresh not requested")
+    write_pokemon_complete_registry_artifacts(
+        max_cards=limit, update_prices=update_prices, force_price_refresh=force_prices
+    )
     await _send_status(cinter, f"{cinter.machineName}: Pokemon Excel/registry artifacts generated")
     return uci_data
 

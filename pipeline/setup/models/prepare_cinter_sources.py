@@ -2,7 +2,7 @@
 """Validate staged Cinter source models and freeze the Pleias -> Mitsua interface.
 
 This is Phase 0 source preparation, deliberately before adapter training. It does
-not create Builds/Models/Cinter/cinter, because that path is reserved for a
+not create Builds/Packs/Built/Cinter/cinter, because that path is reserved for a
 successfully constructed runtime. Outputs live under Cinter/_construction until
 adapter + LoRA construction completes.
 """
@@ -47,7 +47,7 @@ def load_json(path: Path) -> dict[str, Any]:
 
 
 def source_manifest(model_dir: Path, expected_repo: str) -> dict[str, Any]:
-    manifest = load_json(model_dir / ".cinterforge_source.json")
+    manifest = load_json(model_dir / "cinterforge_source.json")
     if manifest.get("schema") != SOURCE_SCHEMA:
         fail(f"Unsupported source manifest schema in {model_dir}: {manifest.get('schema')!r}")
     if manifest.get("repo_id") != expected_repo:
@@ -203,7 +203,7 @@ def build_contract(
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--root", default=str(BUILDS_ROOT / "Models"))
+    parser.add_argument("--root", default=str(BUILDS_ROOT / "Packs" / "Built"))
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
 

@@ -169,8 +169,8 @@ class UpdateAssetsStagedHandoffTests(unittest.TestCase):
         repo = Path(base) / 'CinterForge'
         builds = Path(base) / 'Builds'
         canon = builds / 'Intermediates/Packs/manifest.json'
-        distribution = builds / 'Manifest/pack_dlc_manifest.json'
-        card = builds / 'SteamPipe/Packs/Sample.jpg'
+        distribution = builds / 'Packs/Manifest/pack_dlc_manifest.json'
+        card = builds / 'Steam/SteamPipe/Packs/Sample.jpg'
         entry = {'pack_name': 'Sample Pack', 'steam_app_id': '123', 'payload_cards': ['repo:Builds/Models/Sample.jpg']}
         payload = {'count': 1, 'packs': [entry]}
         for path in (canon, repo / 'CinterForgeWebApp/data/cinterforge_packs.json',
@@ -219,7 +219,7 @@ class UpdateAssetsStagedHandoffTests(unittest.TestCase):
     def test_missing_discovered_pack_blocks_checkpoint(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo, builds, _ = self.fixture(tmp)
-            distribution = builds / 'Manifest/pack_dlc_manifest.json'
+            distribution = builds / 'Packs/Manifest/pack_dlc_manifest.json'
             distribution.write_text(json.dumps({'packs': [{'pack_name': 'Other Pack', 'steam_app_id': '456', 'payload_cards': ['Other.jpg']}]}))
             result = self.staged_check(repo, builds)
             self.assertFalse(result['ok'])
@@ -228,7 +228,7 @@ class UpdateAssetsStagedHandoffTests(unittest.TestCase):
     def test_stale_distribution_payload_mapping_blocks_checkpoint(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo, builds, _ = self.fixture(tmp)
-            distribution = builds / 'Manifest/pack_dlc_manifest.json'
+            distribution = builds / 'Packs/Manifest/pack_dlc_manifest.json'
             payload = json.loads(distribution.read_text())
             payload['packs'][0]['payload_cards'] = ['repo:Builds/Models/Old.jpg']
             distribution.write_text(json.dumps(payload))

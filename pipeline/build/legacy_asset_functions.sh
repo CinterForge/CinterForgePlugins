@@ -115,14 +115,14 @@ prepare_cinterforge_pack_assets() {
     return 0
   fi
   if [[ "$GENERATE_BUILD_ASSETS" != "1" ]]; then
-    echo "[setup] Build asset generation skipped. Using existing/published Templates, MOD cards, Pack thumbnails, and DLC/Models payload cards."
+    echo "[setup] Build asset generation skipped. Using existing/published Templates, MOD cards, Pack thumbnails, and Models payload cards."
     echo "[setup] Maintainers can regenerate with --generate-assets/--update-assets or CINTERFORGE_GENERATE_BUILD_ASSETS=1."
     return 0
   fi
 
   # Maintainer/source-authoring mode rebuilds Pack masters/archives only.
   # Setup/update-assets must never alter the live Debug install set under
-  # Builds/Models; that directory is CinterSteam's installed-state authority.
+  # Builds/Packs/Built; that directory is CinterSteam's installed-state authority.
   # Publishing/finalization stages Pack payload cards explicitly.
   # Assistant projects are validated/staged earlier in setup. Asset generation
   # then runs the production generator, which performs the final strict PSD/output

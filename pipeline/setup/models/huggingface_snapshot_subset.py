@@ -30,7 +30,7 @@ def main() -> int:
     parser.add_argument("--allow", action="append", default=[])
     parser.add_argument("--min-files", type=int, default=1)
     parser.add_argument("--max-workers", type=int, default=1)
-    parser.add_argument("--marker", default=".cinterforge_source.json")
+    parser.add_argument("--marker", default="cinterforge_source.json")
     args = parser.parse_args()
 
     try:

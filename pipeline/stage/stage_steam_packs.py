@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Developer-only Pack staging. Runtime must never call this script.
 
-prepare: copy generated full-payload Pack cards to Builds/SteamPipe/Packs.
-install: copy final Pack cards into the Steam-installed CinterForge/DLC/Packs.
+prepare: copy generated full-payload Pack cards to Builds/Packs/Staged.
+install: copy final Pack cards into the native CinterForge/PlugIns/Packs.
 """
 import argparse
 import hashlib
@@ -24,44 +24,11 @@ def sha256(path):
     return h.hexdigest()
 
 
-def steam_install():
-    explicit = os.environ.get("CINTERFORGE_STEAM_APP_INSTALL_DIR", "").strip()
-    if explicit:
-        root = Path(explicit).expanduser().resolve()
-        if not root.is_dir():
-            raise RuntimeError(f"Steam install directory does not exist: {root}")
-        return root
-    inner = os.environ.get("CINTERFORGE_INSTALL_STORAGE_ROOT", "").strip()
-    if inner:
-        root = Path(inner).expanduser().resolve()
-        if root.name != "CinterForge" or root.parent.name != "CinterForge" or not root.parent.is_dir():
-            raise RuntimeError(f"Invalid installed storage root: {root}")
-        return root.parent
-    home = Path.home()
-    roots = [home / "Library/Application Support/Steam", home / ".steam/steam", home / ".local/share/Steam"]
-    for env in ("PROGRAMFILES(X86)", "PROGRAMFILES"):
-        if os.environ.get(env):
-            roots.append(Path(os.environ[env]) / "Steam")
-    roots += [Path("C:/Program Files (x86)/Steam"), Path("C:/Program Files/Steam")]
-    candidates = []
-    for root in roots:
-        steamapps = root / "steamapps"
-        candidates.append(steamapps)
-        vdf = steamapps / "libraryfolders.vdf"
-        if vdf.is_file():
-            data = vdf.read_text(encoding="utf-8-sig", errors="replace")
-            for value in re.findall(r'"path"\s*"([^"\n]+)"', data, re.I):
-                candidates.append(Path(value.replace(chr(92) * 2, chr(92))) / "steamapps")
-    matches = []
-    for steamapps in dict.fromkeys(candidates):
-        if (steamapps / f"appmanifest_{APP_ID}.acf").is_file():
-            appdir = steamapps / "common/CinterForge"
-            if appdir.is_dir():
-                matches.append(appdir.resolve())
-    matches = list(dict.fromkeys(matches))
-    if len(matches) != 1:
-        raise RuntimeError(f"Expected exactly one Steam CinterForge installation (appid {APP_ID}); found {matches}. Set CINTERFORGE_STEAM_APP_INSTALL_DIR explicitly.")
-    return matches[0]
+def application_install():
+    server = Path(__file__).resolve().parents[3] / 'CinterForgeServer'
+    sys.path.insert(0, str(server))
+    from cf.io.CinterIO import application_root
+    return application_root(create=True)
 
 
 def cards_in_final(root):
@@ -95,9 +62,9 @@ def main():
     ap.add_argument("--builds-root", type=Path, required=True)
     args = ap.parse_args()
     builds = args.builds_root.resolve()
-    final = builds / "SteamPipe/Packs"
+    final = builds / "Packs/Staged"
     if args.mode == "prepare":
-        manifest = builds / "Manifest/pack_dlc_manifest.json"
+        manifest = builds / "Packs/Manifest/pack_dlc_manifest.json"
         if not manifest.is_file():
             raise RuntimeError(f"Pack generation manifest missing: {manifest}")
         data = json.loads(manifest.read_text(encoding="utf-8"))
@@ -144,7 +111,7 @@ def main():
             copy_verified(source, final / source.name)
         print(f"[packs] prepared {len(sources)} final Pack cards: {final}")
     else:
-        installed = steam_install() / "CinterForge/DLC/Packs"
+        installed = application_install() / "PlugIns/Packs"
         cards = cards_in_final(final)
         changed = sum(copy_verified(card, installed / card.relative_to(final)) for card in cards)
         for card in cards:

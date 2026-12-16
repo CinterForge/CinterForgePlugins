@@ -1,5 +1,8 @@
 """Verify model ownership and the loaded Cinter Card's actual input contract."""
+import hashlib
 import json
+import struct
+import zipfile
 from pathlib import Path
 import sys
 import tempfile
@@ -42,7 +45,7 @@ class CinterModelCatalogTest(unittest.TestCase):
         row = next(row for row in model_pipeline.entries() if row["Card Payload"] == "Cinter")
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            folder = root / "Models/Catalog/pleias-rag-1b/q4_k_m"
+            folder = root / "Packs/Built/Catalog/pleias-rag-1b/q4_k_m"
             folder.mkdir(parents=True)
             model = folder / row["File Name"]
             model.write_bytes(b"fixture, not a real model")
@@ -57,6 +60,91 @@ class CinterModelCatalogTest(unittest.TestCase):
                 model.unlink()
                 with self.assertRaisesRegex(RuntimeError, "model_pipeline.py prepare"):
                     producer._cinter_card_model_source(WORKSPACE)
+
+    def test_asset_verifier_distinguishes_geometry_from_weights(self):
+        from pipeline.test.assets.verify_update_assets import verify
+
+        # Small native v3 payload fixtures exercise the real offset, manifest,
+        # block-size and SHA-256 reader without downloading inference weights.
+        def write_card(path, assets):
+            from PIL import Image
+            path.parent.mkdir(parents=True, exist_ok=True)
+            Image.new("RGB", (8, 8), "white").save(path)
+            jpeg = path.read_bytes()
+            records = [dict(record, block=index + 2)
+                       for index, (record, _) in enumerate(assets)]
+            manifest = json.dumps({"format": "cinterforge.payload.assets",
+                                   "assets": records}).encode()
+            blocks = [b"{}", manifest] + [data for _, data in assets]
+            table_size = (len(blocks) + 1) * 8
+            offsets = [28 + table_size]
+            for data in blocks:
+                offsets.append(offsets[-1] + len(data))
+            header = b"04200420" + struct.pack("<IIIII", 28, 3, 8, 8, table_size)
+            marker = b"AI Control Data: "
+            start = len(jpeg) + len(marker) + 16
+            path.write_bytes(jpeg + marker + f"{start:016d}".encode()
+                             + header + struct.pack("<" + "Q" * len(offsets), *offsets)
+                             + b"".join(blocks))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            row = next(row for row in model_pipeline.entries() if row["Card Payload"] == "Cinter")
+            folder = root / "Packs/Built/Catalog/pleias-rag-1b/q4_k_m"
+            folder.mkdir(parents=True)
+            model = folder / row["File Name"]
+            weights = b"GGUF test fixture"
+            model.write_bytes(weights)
+            manifest = folder / "cinterforge-model.json"
+            manifest.write_text(json.dumps({"filename": model.name, "precision": "q4_k_m",
+                                            "size": len(weights)}))
+            svg = root / "Templates/SVG/CONV-CINTER.svg"
+            svg.parent.mkdir(parents=True)
+            svg.write_text('<svg xmlns="http://www.w3.org/2000/svg"/>')
+            cinter = root / "Templates/Output/CONV-CINTER.jpg"
+            write_card(cinter, [({"path": svg.name, "type": "file"}, svg.read_bytes()),
+                                ({"path": f"Models/{model.name}", "role": "model-weights"}, weights)])
+            reports = root / "Templates/Manifest"
+            reports.mkdir()
+            (reports / "template_generation_report.json").write_text(json.dumps({"templates": [
+                {"template": svg.stem, "source": str(svg), "output": str(cinter), "status": "generated"}]}))
+            (reports / "template_validation_report.json").write_text(json.dumps({"status": "valid"}))
+            packs = root / "Intermediates/Packs"
+            packs.mkdir(parents=True)
+            (packs / "PACK-STORY-Test.json").write_text(json.dumps({"cards": []}))
+            with zipfile.ZipFile(packs / "PACK-STORY-Test.zip", "w") as archive:
+                archive.writestr("Play/STORY-Test/index.html", "<html/>")
+            built = root / "Packs/Built/PACK-STORY-Test/Cards/PACK-STORY-Test.jpg"
+            staged = root / "Packs/Staged/PACK-STORY-Test.jpg"
+            geometry = [({"path": f"Play/STORY-Test/Story/world{suffix}", "type": "model", "role": "model"},
+                         b"geometry fixture") for suffix in (".gltf", ".glb", ".usdz")]
+            write_card(built, geometry)
+            write_card(staged, geometry)
+            result = verify(root, full_build=True)
+            self.assertTrue(result["ok"], result["errors"])
+            self.assertEqual(result["inspections"]["model_ownership"]["pleias_q4_sha256"],
+                             hashlib.sha256(weights).hexdigest())
+            self.assertTrue(result["inspections"]["model_ownership"]["model_identity_hash_verified"])
+
+            # A genuine unexpected weight file is still rejected, even if
+            # it is located inside a Story's playable content.
+            for record, expected in [
+                ({"path": "Play/STORY-Test/model.onnx", "type": "file"}, "Unexpected embedded model"),
+                ({"path": "Play/STORY-Test/world.gltf", "role": "weights"}, "Unexpected embedded model"),
+                ({"path": "Play/STORY-Test/pleias-f16.gguf", "type": "file"}, "Disallowed embedded model"),
+            ]:
+                with self.subTest(record=record):
+                    write_card(built, geometry + [(record, b"weight fixture")])
+                    result = verify(root, full_build=True)
+                    self.assertFalse(result["ok"])
+                    self.assertTrue(any(expected in error for error in result["errors"]), result["errors"])
+            write_card(built, geometry)
+            model.write_bytes(b"X" + weights[1:])
+            result = verify(root, full_build=True)
+            self.assertIn("Cinter embedded Pleias Q4 SHA-256 differs from prepared GGUF", result["errors"])
+            manifest.unlink()
+            result = verify(root, full_build=True)
+            self.assertTrue(any("Cinter model source manifest missing" in error for error in result["errors"]))
 
     def test_model_selection_owner_and_setup_commands(self):
         selector = model_pipeline.model_installer()

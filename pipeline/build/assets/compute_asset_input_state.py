@@ -156,8 +156,8 @@ def compute(repo_root: Path) -> dict[str, object]:
         repo_root / 'CinterForgeServer' / 'cf' / 'io' / 'CinterUCI.py',
     ]
     fixed_inputs = registry_inputs + pack_inputs + dlc_inputs + installer_inputs + generator_inputs + [
-        builds_root(repo_root) / 'Models' / 'cinterforge_dlcs.json',
-        builds_root(repo_root) / 'SteamPipe' / 'PlugIns' / 'generative_models.json',
+        builds_root(repo_root) / 'Packs' / 'Built' / 'cinterforge_dlcs.json',
+        builds_root(repo_root) / 'Steam' / 'SteamPipe' / 'PlugIns' / 'generative_models.json',
         repo_root / 'CinterForgeWebApp' / 'data' / 'generative_models.json',
     ]
     for path in fixed_inputs:

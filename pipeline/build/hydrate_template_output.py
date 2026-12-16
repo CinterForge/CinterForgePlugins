@@ -15,15 +15,13 @@ from pathlib import Path
 
 def _candidate_pack_cards(repo_root: Path) -> list[Path]:
     candidates: list[Path] = []
-    models_root = repo_root.parent.parent / "Builds" / "Models"
+    models_root = repo_root.parent.parent / "Builds" / "Packs" / "Built"
     if models_root.is_dir():
         candidates.extend(path for path in models_root.glob("*/Cards/*.jpg") if path.is_file())
         candidates.extend(path for path in models_root.glob("*/Cards/*.jpeg") if path.is_file())
 
-    # Older/plain setup downloads may still stage published Pack payload cards
-    # under Builds/SteamPipe/Packs.  Accept that producer-neutral location too; the
-    # embedded Pack-template extractor ignores cards with no Templates/* assets.
-    packs_root = repo_root.parent.parent / "Builds" / "SteamPipe" / "Packs"
+    # Distribution Setup restores the verified Pack Stage, not Build outputs.
+    packs_root = repo_root.parent.parent / "Builds" / "Packs" / "Staged"
     if packs_root.is_dir():
         candidates.extend(path for path in packs_root.rglob("*.jpg") if path.is_file())
         candidates.extend(path for path in packs_root.rglob("*.jpeg") if path.is_file())

@@ -32,7 +32,7 @@
   },
   "outputs": {
     "rag": "Builds/Templates/RAG/lagomorph",
-    "pack": "Builds/SteamPipe/Packs/",
+    "pack": "Builds/Steam/SteamPipe/Packs/",
     "web_catalog": "websites/dev/Code/Workspaces/Collection/lagomorph_games.json"
   }
 }

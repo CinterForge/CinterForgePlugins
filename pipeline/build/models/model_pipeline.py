@@ -28,7 +28,7 @@ def download_gguf(root, item):
     precision = item["Precision"]
     repository = item["HuggingFace Repo"]
     revision = item["Revision"]
-    destination = root / "Models" / "Catalog" / "pleias-rag-1b" / precision
+    destination = root / "Packs" / "Built" / "Catalog" / "pleias-rag-1b" / precision
     manifest_path = destination / "cinterforge-model.json"
     repository_info = HfApi().model_info(
         repo_id=repository,
@@ -120,7 +120,7 @@ def entries():
 
 
 def prepared(root, item):
-    return root / "Models" / "Catalog" / item["ID"]
+    return root / "Packs" / "Built" / "Catalog" / item["ID"]
 
 
 def download(root, item):
@@ -174,10 +174,10 @@ def prepare_builtins(items):
     server_root = Path(__file__).resolve().parents[4] / "CinterForgeServer"
     if str(server_root) not in sys.path:
         sys.path.insert(0, str(server_root))
-    from cf.io.CinterIO import cinterforgeSteamAppInstallRootPath
+    from cf.io.CinterIO import cinterforgeApplicationRootPath
 
     installer = model_installer()
-    destination_root = Path(cinterforgeSteamAppInstallRootPath(required=True)) / "BuiltIn"
+    destination_root = Path(cinterforgeApplicationRootPath(required=True)) / "BuiltIn"
     runtime_ids = {
         "pleias-rag-1b-f16": "pleias-rag-1b",
         "mitsua-diffusion-one": "mitsua-diffusion-one",

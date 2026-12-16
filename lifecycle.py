@@ -32,7 +32,7 @@ def sha256(path: Path) -> str:
 
 
 def _path(builds: Path, part: str) -> Path:
-    return builds / 'Packs/Plugins' / part
+    return builds / 'Intermediates/Plugins/FAQ' / part
 
 
 def _authored(repo: Path) -> list[dict]:
@@ -289,7 +289,7 @@ def stage(repo: Path, builds: Path, *, scope: str = 'all') -> dict:
         from pipeline.production import execute as execute_producers
         execute_producers('stage', builds)
     entries = _authored(repo)
-    staged_root = _path(builds, 'Staged/Browser')
+    staged_root = _path(builds, 'Approved')
     staged = _prepare_dir(builds, staged_root)
     records = []
     for entry in entries:
@@ -316,7 +316,7 @@ def test(repo: Path, builds: Path, *, scope: str = 'all') -> dict:
     if scope == 'all':
         from pipeline.production import execute as execute_producers
         execute_producers('test', builds)
-    staged = _path(builds, 'Staged/Browser')
+    staged = _path(builds, 'Approved')
     catalog_file = staged / 'catalog.json'
     if not catalog_file.is_file():
         raise RuntimeError('Stage Plugins before testing')
@@ -345,9 +345,15 @@ def test(repo: Path, builds: Path, *, scope: str = 'all') -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    # Accept the shared full-lifecycle spelling as well as the existing
+    # Plugins shorthand. Both dispatch to the same owner graph below.
+    if argv[:3] == ['all', 'all', 'publish']:
+        argv[1:3] = ['publish']
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('phase', choices=('setup', 'build', 'stage', 'test'))
-    parser.add_argument('product', choices=('plugins', 'models'))
+    parser.add_argument('phase', choices=('setup', 'build', 'stage', 'test', 'publish', 'all'))
+    parser.add_argument('product', choices=('plugins', 'models', 'all', 'publish'))
+    parser.add_argument('channel', nargs='?', choices=('internal', 'beta'))
     parser.add_argument('--repo-root', type=Path, default=Path(__file__).resolve().parent)
     parser.add_argument('--builds', type=Path)
     parser.add_argument('--scope', choices=('browser', 'all'), default='all',
@@ -361,6 +367,39 @@ def main(argv: list[str] | None = None) -> int:
     builds = (args.builds or repo.parent / 'Builds').resolve()
     if args.rag_topics and (args.phase != 'setup' or args.scope != 'all'):
         parser.error('--rag-topics requires setup --scope all')
+    if args.channel and args.scope != 'all':
+        parser.error('distribution uses a single Catalog; browser scope is review-only')
+    if args.phase == 'all':
+        if args.product != 'publish' or not args.channel or args.dry_run:
+            parser.error('use all all publish internal|beta')
+        # Run the owning Setup graph before consuming its outputs. Existing
+        # producers decide whether acquisition, Registry, RAG and the Cinter
+        # Card model need preparation; optional BuiltIn models remain separate.
+        for phase in ('setup', 'build', 'stage', 'test'):
+            result = globals()[phase](repo, builds, scope=args.scope)
+            print(f'[Plugins {phase}] {json.dumps(result, sort_keys=True)}', flush=True)
+        from pipeline.publish import publish
+        result = publish(repo, builds, channel=args.channel, scope=args.scope)
+        print(f'[Plugins publish] {json.dumps(result, sort_keys=True)}', flush=True)
+        return 0
+    if args.phase == 'setup' and args.channel:
+        if args.product not in ('plugins', 'all') or args.dry_run or args.rag_topics:
+            parser.error('use setup plugins internal|beta')
+        from pipeline.publish import install
+        result = install(repo, builds, channel=args.channel, scope=args.scope)
+        print(f'[Plugins setup] {json.dumps(result, sort_keys=True)}', flush=True)
+        return 0
+    if args.product == 'publish':
+        parser.error('publish is only a product for all publish internal|beta')
+    if args.phase == 'publish':
+        if args.product not in ('plugins', 'all') or not args.channel or args.dry_run:
+            parser.error('use publish plugins internal|beta')
+        from pipeline.publish import publish
+        result = publish(repo, builds, channel=args.channel, scope=args.scope)
+        print(f'[Plugins publish] {json.dumps(result, sort_keys=True)}', flush=True)
+        return 0
+    if args.channel or args.product == 'all':
+        parser.error('channel and all product are supported only for distribution Setup/Publish')
     if args.product == 'models':
         if args.rag_topics:
             parser.error('--rag-topics is for plugins, not models')

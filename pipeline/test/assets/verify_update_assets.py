@@ -49,7 +49,7 @@ def verify_staged_products(builds_root: Path, repo_root: Path) -> dict:
         if catalog and canonical and catalog != canonical:
             errors.append(f"Stale Collection Pack catalog; regenerate with --update-assets: {path}")
 
-    dlc = read_json(builds_root / "Manifest/pack_dlc_manifest.json")
+    dlc = read_json(builds_root / "Packs/Manifest/pack_dlc_manifest.json")
     packs = canonical.get("packs")
     dlc_packs = dlc.get("packs")
     if not isinstance(packs, list) or not packs:
@@ -107,7 +107,7 @@ def verify_staged_products(builds_root: Path, repo_root: Path) -> dict:
             canonical.get("discovered_count") != len(discovered_ids) + len(unavailable_ids)):
         errors.append("Pack discovery count or availability status is inconsistent")
 
-    staged = builds_root / "SteamPipe/Packs"
+    staged = builds_root / "Packs/Staged"
     expected_names: set[str] = set()
     for entry in dlc_packs:
         if not isinstance(entry, dict):
@@ -343,7 +343,7 @@ def verify(builds_root: Path, *, full_build: bool = False) -> dict:
 
     # Scan generated products independently of dirty selection. Never read
     # multi-gigabyte models or include card binaries in diagnostics.
-    for relative in ("Templates/SVG", "Templates/Output", "Templates", "MODS", "Packs", "Intermediates/Packs", "Intermediates/Packs/PackMasters", "Manifest", "Models/Catalog"):
+    for relative in ("Templates/SVG", "Templates/Output", "Templates", "MODS", "Packs", "Intermediates/Packs", "Intermediates/Packs/PackMasters", "Packs/Manifest", "Packs/Built/Catalog"):
         directory = builds_root / relative
         record = {"path": relative, "exists": directory.is_dir(), "files": 0, "bytes": 0, "extensions": {}}
         if directory.is_dir():
@@ -545,6 +545,12 @@ def verify(builds_root: Path, *, full_build: bool = False) -> dict:
         ".bmp", ".json", ".txt", ".md",
     )
 
+    # The native Card schema uses the generic role "model" for spatial
+    # geometry as well as inference weights. Geometry is ordinary content;
+    # explicit weight roles still take precedence over its file extension.
+    geometry_extensions = (".gltf", ".glb", ".usd", ".usda", ".usdc", ".usdz")
+    weight_roles = ("model-weights", "weights", "inference-model")
+
     def is_model_asset(asset: dict) -> bool:
         path = str(asset.get("path") or "").lower()
         asset_type = str(asset.get("type") or "").lower()
@@ -552,11 +558,11 @@ def verify(builds_root: Path, *, full_build: bool = False) -> dict:
         suffix = Path(path).suffix
         if suffix in presentation_extensions:
             return False
-        if suffix in model_extensions:
+        if suffix in model_extensions or asset_type in weight_roles or role in weight_roles:
             return True
-        return asset_type in ("model", "model-weights", "weights") or role in (
-            "model", "model-weights", "weights", "inference-model"
-        )
+        if suffix in geometry_extensions:
+            return False
+        return asset_type == "model" or role == "model"
 
     found = []
     for card in inspections["cards"]:
@@ -608,7 +614,7 @@ def verify(builds_root: Path, *, full_build: bool = False) -> dict:
         if not isinstance(asset.get("block_bytes"), int) or asset["block_bytes"] <= 0:
             errors.append("Cinter model requirement: Pleias Q4 payload block is empty or invalid")
         else:
-            model_root = builds_root / "Models/Catalog/pleias-rag-1b/q4_k_m"
+            model_root = builds_root / "Packs/Built/Catalog/pleias-rag-1b/q4_k_m"
             model_manifest = model_root / "cinterforge-model.json"
             if not model_manifest.is_file():
                 errors.append(f"Cinter model source manifest missing: {model_manifest}")

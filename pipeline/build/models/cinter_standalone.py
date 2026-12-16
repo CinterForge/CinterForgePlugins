@@ -70,7 +70,7 @@ def _cinterforge_repo_root() -> Path:
 def _default_model_root() -> Path:
     from cf.io.CinterFileIO import cinterforgeBuildsRootPath
 
-    return cinterforgeBuildsRootPath(_cinterforge_repo_root()) / "Models"
+    return cinterforgeBuildsRootPath(_cinterforge_repo_root()) / "Packs" / "Built"
 
 
 def _default_test_output() -> Path:
@@ -695,7 +695,7 @@ def chat_command(args: argparse.Namespace) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Standalone Cinter chat/image tester")
-    parser.add_argument("--root", default=None, help="Override Builds/Models; defaults to external Builds beside Cinter")
+    parser.add_argument("--root", default=None, help="Override Builds/Packs/Built; defaults to external Builds beside Cinter")
     parser.add_argument("--device", default="auto", choices=("auto", "cpu", "cuda", "mps"))
     sub = parser.add_subparsers(dest="command", required=True)
 

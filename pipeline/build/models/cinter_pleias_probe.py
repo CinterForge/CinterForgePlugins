@@ -118,7 +118,7 @@ def pooled_views(torch: Any, hidden: Any, mask: Any) -> dict[str, Any]:
 def main() -> int:
     repo = repo_root_from_script()
     parser = argparse.ArgumentParser(description="Probe Pleias hidden layers for Mitsua semantic alignment.")
-    parser.add_argument("--root", default=str(cinterforgeBuildsRootPath(repo) / "Models"))
+    parser.add_argument("--root", default=str(cinterforgeBuildsRootPath(repo) / "Packs" / "Built"))
     parser.add_argument(
         "--manifest",
         default=str(cinterforgeBuildsRootPath(repo) / "CinterTraining/Adapter/manifests/validation.jsonl"),

@@ -164,7 +164,7 @@ def main() -> int:
     _run([git, "lfs", "install", "--skip-repo"], env)
     _run([git, "xet", "install", "--concurrency", "3"], env)
 
-    marker = destination / ".cinterforge_source.json"
+    marker = destination / "cinterforge_source.json"
     if marker.is_file():
         try:
             data = json.loads(marker.read_text(encoding="utf-8"))
@@ -260,8 +260,8 @@ def main() -> int:
                 f"incomplete Git/Xet checkout: animations={animations}/{args.min_animations} "
                 f"characters={characters}/{args.min_characters}"
             )
-        (work / ".cinterforge_revision").write_text(args.revision + "\n", encoding="utf-8")
-        (work / ".cinterforge_source.json").write_text(
+        (work / "cinterforge_revision").write_text(args.revision + "\n", encoding="utf-8")
+        (work / "cinterforge_source.json").write_text(
             json.dumps(
                 {
                     "schema": SCHEMA,

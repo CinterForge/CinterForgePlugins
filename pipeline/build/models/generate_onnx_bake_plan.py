@@ -2,11 +2,11 @@
 """
 generate_onnx_bake_plan.py
 
-Builds a clean ONNX bake plan from Builds/Models/_download_report.json.
+Builds a clean ONNX bake plan from Builds/Packs/Built/_download_report.json.
 
 Output paths are DLC-shaped:
 
-    Builds/Models/<Spreadsheet ONNX DLC Name>/<model_id>/
+    Builds/Packs/Built/<Spreadsheet ONNX DLC Name>/<model_id>/
 
 Each job also carries full source spreadsheet/report data for the base model and LoRA.
 That lets bake_onnx_from_plan.py write a rich cinterforge_dlcs.json manifest.
@@ -30,7 +30,7 @@ if str(SERVER_ROOT) not in sys.path:
 
 from cf.io.CinterFileIO import cinterforgeBuildsRootPath
 
-DEFAULT_ROOT = cinterforgeBuildsRootPath(CINTERFORGE_SOURCE_ROOT) / "Models"
+DEFAULT_ROOT = cinterforgeBuildsRootPath(CINTERFORGE_SOURCE_ROOT) / "Packs" / "Built"
 DEFAULT_REPORT = DEFAULT_ROOT / "_download_report.json"
 DEFAULT_PLAN = DEFAULT_ROOT / "_onnx_bake_plan.json"
 
@@ -180,7 +180,7 @@ def make_output_dir(root: Path, kind: str, lora: dict[str, Any]) -> Path:
     dlc_folder = onnx_dlc_name(kind, lora)
     model_id_folder = clean_folder_name(lora.get("model_id"), "model")
     # Generated model DLCs live directly under the canonical Models root.
-    # Example: Builds/Models/SDXL ONNX Photorealistic/<model_id>/
+    # Example: Builds/Packs/Built/SDXL ONNX Photorealistic/<model_id>/
     return root / dlc_folder / model_id_folder
 
 
@@ -312,7 +312,7 @@ def main() -> int:
         "root": str(root),
         "report": str(report_path),
         "selected_dlc": selected_dlc,
-        "output_layout": "Builds/Models/<Spreadsheet ONNX DLC Name>/<model_id>/",
+        "output_layout": "Builds/Packs/Built/<Spreadsheet ONNX DLC Name>/<model_id>/",
         "summary": {
             "sd15_base": sd15_base.get("model_id") if sd15_base else None,
             "sd15_loras": [x.get("model_id") for x in sd15_loras],

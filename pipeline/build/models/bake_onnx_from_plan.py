@@ -2,12 +2,12 @@
 """
 bake_onnx_from_plan.py
 
-Reads Builds/Models/_onnx_bake_plan.json and bakes LoRA + base into Diffusers,
+Reads Builds/Packs/Built/_onnx_bake_plan.json and bakes LoRA + base into Diffusers,
 then exports ONNX.
 
 Writes:
-    Builds/Models/_onnx_bake_results.json
-    Builds/Models/cinterforge_dlcs.json
+    Builds/Packs/Built/_onnx_bake_results.json
+    Builds/Packs/Built/cinterforge_dlcs.json
 """
 
 from __future__ import annotations
@@ -34,9 +34,9 @@ if str(SERVER_ROOT) not in sys.path:
 
 from cf.io.CinterFileIO import cinterforgeBuildsRootPath
 
-DEFAULT_PLAN = cinterforgeBuildsRootPath(CINTERFORGE_SOURCE_ROOT) / "Models" / "_onnx_bake_plan.json"
-DEFAULT_RESULTS = cinterforgeBuildsRootPath(CINTERFORGE_SOURCE_ROOT) / "Models" / "_onnx_bake_results.json"
-DEFAULT_DLC_ROOT = cinterforgeBuildsRootPath(CINTERFORGE_SOURCE_ROOT) / "Models"
+DEFAULT_PLAN = cinterforgeBuildsRootPath(CINTERFORGE_SOURCE_ROOT) / "Packs" / "Built" / "_onnx_bake_plan.json"
+DEFAULT_RESULTS = cinterforgeBuildsRootPath(CINTERFORGE_SOURCE_ROOT) / "Packs" / "Built" / "_onnx_bake_results.json"
+DEFAULT_DLC_ROOT = cinterforgeBuildsRootPath(CINTERFORGE_SOURCE_ROOT) / "Packs" / "Built"
 
 SD15_DIFFUSERS_REPO_ID = "stable-diffusion-v1-5/stable-diffusion-v1-5"
 SD15_DIFFUSERS_DLC_RELATIVE_PATH = Path("SD 1.5/stable-diffusion-1-5")
@@ -167,7 +167,7 @@ def copy_pano_generate_json_to_dlc(dlc_root: Path = DEFAULT_DLC_ROOT) -> Path | 
         return None
 
     # Only supported pano DLC destination:
-    # Builds/Models/SDXL Base/cinterforge-cubemap-panorama/GeneratePano.json
+    # Builds/Packs/Built/SDXL Base/cinterforge-cubemap-panorama/GeneratePano.json
     target_dir = Path(dlc_root) / PANO_DLC_NAME / PANO_WORKFLOW_FOLDER
     target_dir.mkdir(parents=True, exist_ok=True)
     target_path = target_dir / PANO_GENERATE_JSON_NAME
@@ -508,7 +508,7 @@ def report_entry_is_disabled(entry: dict[str, Any] | None) -> bool:
 
     Category=DISABLED is the spreadsheet-level switch for keeping old rows around
     without emitting or refreshing their DLC payloads.  Honor it even when stale
-    folders are still present under Builds/Models.
+    folders are still present under Builds/Packs/Built.
     """
     if not entry:
         return False
@@ -606,7 +606,7 @@ def source_payload_from_bake_job(job: dict[str, Any] | None) -> dict[str, Any] |
 def dlc_payload_root(dlc_dir: Path) -> Path:
     """Return the canonical folder that contains model folders for one DLC.
 
-    Model DLCs are generated directly under Builds/Models/<DLC>/<model_id>.
+    Model DLCs are generated directly under Builds/Packs/Built/<DLC>/<model_id>.
     Nested DLC folders are intentionally not supported here.
     """
     return dlc_dir
@@ -1235,7 +1235,7 @@ def prompt_metadata_from_sources(model: dict[str, Any]) -> dict[str, str]:
 
 
 
-APP_GENERATIVE_MODELS_TEMPLATE_RELATIVE_PATH = Path("Builds/SteamPipe/PlugIns/generative_models.json")
+APP_GENERATIVE_MODELS_TEMPLATE_RELATIVE_PATH = Path("Builds/Steam/SteamPipe/PlugIns/generative_models.json")
 APP_GENERATIVE_MODELS_WEBAPP_DATA_RELATIVE_PATH = Path("CinterForgeWebApp/data/generative_models.json")
 APP_GENERATIVE_MODELS_WEBAPP_COLLECTION_RELATIVE_PATH = Path("CinterForgeWebApp/static/Code/Workspaces/Collection/generative_models.json")
 
@@ -1387,9 +1387,9 @@ def declared_model_file_path(model_path: str, file_name: str) -> str:
 
 
 def dlc_models_relative_path(path_value: str) -> str:
-    """Return the canonical path beneath DLC/Models used by runtime manifests.
+    """Return the canonical path beneath Models used by runtime manifests.
 
-    Producer-side paths may be rooted at Builds/Models, while runtime
+    Producer-side paths may be rooted at Builds/Packs/Built, while runtime
     manifests must remain independent of the source checkout and active Steam
     library location.
     """
@@ -1397,12 +1397,12 @@ def dlc_models_relative_path(path_value: str) -> str:
     if not value:
         return ""
 
-    marker = "Builds/Models/"
+    marker = "Builds/Packs/Built/"
     marker_index = value.find(marker)
     if marker_index >= 0:
         return value[marker_index + len(marker):]
 
-    marker = "DLC/Models/"
+    marker = "Models/"
     marker_index = value.find(marker)
     if marker_index >= 0:
         return value[marker_index + len(marker):]
@@ -1601,7 +1601,7 @@ def runtime_model_path(value: object) -> str:
     """Convert build-machine paths to Models-root-relative runtime paths.
 
     Canonical layout is:
-        Builds/Models/<DLC>/<model>/...
+        Builds/Packs/Built/<DLC>/<model>/...
 
     This intentionally does not support old nested DLC layouts.
     """
@@ -2437,7 +2437,7 @@ def write_dlc_manifest(
 
 def get_job_dlc_name(job: dict[str, Any]) -> str:
     output_dir = Path(job.get("output_dir") or "")
-    # output_dir is Builds/Models/<DLC Name>/<model_id> in current builds
+    # output_dir is Builds/Packs/Built/<DLC Name>/<model_id> in current builds
     try:
         return output_dir.parent.name
     except Exception:
@@ -2713,7 +2713,7 @@ def main() -> int:
     parser.add_argument("--force-dlc", default="", help="Delete and rebuild one exact DLC folder before baking it.")
     parser.add_argument("--dlc-root", default=str(DEFAULT_DLC_ROOT), help="DLC root used for cinterforge_dlcs.json.")
     parser.add_argument("--download-report", default="", help="Downloader report used to enrich cinterforge_dlcs.json. Default: <dlc-root>/_download_report.json.")
-    parser.add_argument("--manifest-only", action="store_true", help="Write cinterforge_dlcs.json and Builds/SteamPipe/PlugIns/generative_models.json without baking ONNX jobs.")
+    parser.add_argument("--manifest-only", action="store_true", help="Write cinterforge_dlcs.json and Builds/Steam/SteamPipe/PlugIns/generative_models.json without baking ONNX jobs.")
     args = parser.parse_args()
 
     os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")

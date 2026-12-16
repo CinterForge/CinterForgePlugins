@@ -25,7 +25,7 @@ Options:
   --limit-sdxl N       Max SDXL LoRA jobs in bake plan. Passed only to plan step. Default: 2
   --lora-scale VALUE   LoRA scale. Passed only to bake step. Default: 1.0
   --input-family PATH          CSV input family. Passed only to download step.
-  --root PATH          Model root. Passed to all steps where relevant. Default: Builds/Models
+  --root PATH          Model root. Passed to all steps where relevant. Default: Builds/Packs/Built
   --dry-run            Download dry-run + bake dry-run. Plan step still runs from report.
   --overwrite          Redownload/rebuild existing outputs.
   --only-dlc NAME      Only download/update/build one exact DLC folder.
@@ -44,7 +44,7 @@ LIMIT="0"
 LIMIT_SD15="2"
 LIMIT_SDXL="2"
 LORA_SCALE="1.0"
-ROOT="Builds/Models"
+ROOT="Builds/Packs/Built"
 INPUT_FAMILY="CinterForge DLCs"
 DRY_RUN="0"
 OVERWRITE="0"

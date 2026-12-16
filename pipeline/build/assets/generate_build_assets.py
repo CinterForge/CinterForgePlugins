@@ -568,7 +568,7 @@ def build_dlc_root(repo_root: Path) -> Path:
     User cards stay outside this tree.  New generated product content mirrors the
     Legacy helper only. Build outputs use Models, SteamPipe and Manifest.
     """
-    return builds_root(repo_root) / "SteamPipe"
+    return builds_root(repo_root) / "Steam" / "SteamPipe"
 
 
 def build_templates_root(repo_root: Path) -> Path:
@@ -576,13 +576,13 @@ def build_templates_root(repo_root: Path) -> Path:
 
     Setup may refresh this folder because it is source/input material for
     card rendering. Runtime does not read from this folder; installed runtime
-    PlugIns are synchronized from DLC/Models into Builds/SteamPipe/PlugIns.
+    PlugIns are synchronized from Models into Builds/Steam/SteamPipe/PlugIns.
     """
     return builds_root(repo_root) / "Templates" / "Output"
 
 
 def build_models_root(repo_root: Path) -> Path:
-    return builds_root(repo_root) / "Models"
+    return builds_root(repo_root) / "Packs" / "Built"
 
 
 def pack_payload_authority_marker_path(repo_root: Path) -> Path:
@@ -590,14 +590,14 @@ def pack_payload_authority_marker_path(repo_root: Path) -> Path:
 
     Update/setup flows may still run Cloudflare asset sync after local Pack
     generation.  This marker tells every later sync step that the local
-    Builds/Models/*/Cards Pack payload cards are authoritative and must not
+    Builds/Packs/Built/*/Cards Pack payload cards are authoritative and must not
     be overlaid by pack-models downloads unless a maintainer explicitly opts in.
     """
-    return build_models_root(repo_root) / ".pack_payload_cards_local_authoritative.json"
+    return build_models_root(repo_root) / "PackPayloadCards.json"
 
 
 def _write_pack_payload_authority_marker(repo_root: Path, payload_cards: list[Path], source_spreadsheet: Path | None) -> None:
-    """Record that Pack payload cards in Builds/Models are locally generated."""
+    """Record that Pack payload cards in Builds/Packs/Built are locally generated."""
     if not payload_cards:
         return
     marker = pack_payload_authority_marker_path(repo_root)
@@ -625,15 +625,23 @@ def build_packs_root(repo_root: Path) -> Path:
 
 
 def legacy_build_packs_root(repo_root: Path) -> Path:
-    return builds_root(repo_root) / "SteamPipe" / "Packs"
+    return builds_root(repo_root) / "Steam" / "SteamPipe" / "Packs"
 
 
 def build_plugins_root(repo_root: Path) -> Path:
-    return builds_root(repo_root) / "SteamPipe" / "PlugIns"
+    return builds_root(repo_root) / "Steam" / "SteamPipe" / "PlugIns"
 
 
 def build_manifests_root(repo_root: Path) -> Path:
-    return builds_root(repo_root) / "Manifest"
+    """Pack metadata consumed by Stage, Publish and Terminal."""
+    return builds_root(repo_root) / "Packs" / "Manifest"
+
+
+def build_reports_root() -> Path:
+    """Diagnostic inventories belong with the native application logs."""
+    from cf.io.CinterIO import application_root
+
+    return application_root() / "Logs" / "CinterForgePlugins" / "Manifest"
 
 
 def build_intermediates_root(repo_root: Path) -> Path:
@@ -797,50 +805,65 @@ def _write_pack_zip_if_changed(pack_path: Path, pack_manifest: dict[str, Any], c
         fail(f"Pack {pack_path.name} has no SVG template to embed: {template_svg}")
     if template_card is not None and not template_card.is_file():
         fail(f"Pack {pack_path.name} requires a generated template Card: {template_card}")
+    members: dict[str, Path] = {}
+
+    def add_file(name: str, source: Path) -> None:
+        if not source.is_file():
+            raise FileNotFoundError(f"Pack {pack_path.name} requires {source}")
+        if name in members and members[name].resolve() != source.resolve():
+            raise ValueError(f"Pack {pack_path.name} has conflicting archive member {name}: {members[name]} and {source}")
+        members[name] = source
+
+    if template_card is not None:
+        add_file(f"Templates/{template_card.name}", template_card)
+    add_file(f"SVG/{template_svg.name}", template_svg)
+    metadata = json.dumps(pack_manifest, indent=2, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    for story_id, play_root in sorted(play_payloads or [], key=lambda item: item[0].casefold()):
+        if not (play_root / "index.html").is_file():
+            fail(f"{story_id}: Play payload is missing index.html: {play_root}")
+        for source in sorted(play_root.rglob("*"), key=lambda path: path.as_posix().casefold()):
+            relative = source.relative_to(play_root)
+            if any(part.startswith(".") or part in {"__MACOSX", "Thumbs.db"} for part in relative.parts):
+                continue
+            if source.is_file():
+                add_file(f"Play/{story_id}/{relative.as_posix()}", source)
+    for card_path in sorted(cards, key=lambda item: item.name.casefold()):
+        card_metadata = _read_card_json(card_path)
+        is_mod_card = str(card_metadata.get("card_type") or "").upper().startswith("CINTER-MODS")
+        arc_root = "MODS" if is_mod_card else "Templates"
+        add_file(f"{arc_root}/{card_path.name}", card_path)
+
+    # Check the exact member inventory and content before opening a ZIP writer.
+    # Neither source mtime nor a matching file size establishes a clean Pack.
+    if pack_path.is_file():
+        with zipfile.ZipFile(pack_path) as archive:
+            names = archive.namelist()
+            if (len(names) == len(set(names)) and set(names) == {*members, "pack.json"}
+                    and archive.read("pack.json") == metadata):
+                clean = True
+                for name, source in members.items():
+                    with archive.open(name) as stream:
+                        if hashlib.file_digest(stream, "sha256").hexdigest() != _sha256_file(source):
+                            clean = False
+                            break
+                if clean:
+                    return False
+
     pack_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = pack_path.with_suffix(".zip.tmp")
     try:
         with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
-            members: dict[str, Path] = {}
-
-            def add_file(name: str, source: Path) -> None:
-                if not source.is_file():
-                    raise FileNotFoundError(f"Pack {pack_path.name} requires {source}")
-                if name in members:
-                    if members[name].resolve() == source.resolve():
-                        return
-                    raise ValueError(f"Pack {pack_path.name} has conflicting archive member {name}: {members[name]} and {source}")
-                members[name] = source
-                with source.open("rb") as input_stream, archive.open(_zip_info_for_path(name, source), "w", force_zip64=source.stat().st_size >= 2**31) as output_stream:
+            archive.writestr(_zip_info_for_path("pack.json"), metadata)
+            for name, source in members.items():
+                with source.open("rb") as input_stream, archive.open(
+                    _zip_info_for_path(name, source), "w", force_zip64=source.stat().st_size >= 2**31
+                ) as output_stream:
                     shutil.copyfileobj(input_stream, output_stream, length=1024 * 1024)
-
-            if template_card is not None:
-                add_file(f"Templates/{template_card.name}", template_card)
-            add_file(f"SVG/{template_svg.name}", template_svg)
-            archive.writestr(
-                _zip_info_for_path("pack.json"),
-                json.dumps(pack_manifest, indent=2, ensure_ascii=False, sort_keys=True).encode("utf-8"),
-            )
-            for story_id, play_root in sorted(play_payloads or [], key=lambda item: item[0].casefold()):
-                if not (play_root / "index.html").is_file():
-                    fail(f"{story_id}: Play payload is missing index.html: {play_root}")
-                for source in sorted(play_root.rglob("*"), key=lambda path: path.as_posix().casefold()):
-                    relative = source.relative_to(play_root)
-                    if any(part.startswith(".") or part in {"__MACOSX", "Thumbs.db"} for part in relative.parts):
-                        continue
-                    if source.is_file():
-                        add_file(f"Play/{story_id}/{relative.as_posix()}", source)
-            for card_path in sorted(cards, key=lambda item: item.name.casefold()):
-                metadata = _read_card_json(card_path)
-                is_mod_card = str(metadata.get("card_type") or "").upper().startswith("CINTER-MODS")
-                arc_root = "MODS" if is_mod_card else "Templates"
-                add_file(f"{arc_root}/{card_path.name}", card_path)
-        if pack_path.is_file() and _sha256_file(tmp_path) == _sha256_file(pack_path):
-            return False
         tmp_path.replace(pack_path)
         return True
     finally:
         tmp_path.unlink(missing_ok=True)
+
 
 def _validate_pack_payload_archive(pack_path: Path, expected_svg: Path, cards: list[Path]) -> None:
     """Reject stale or legacy Pack payloads before they reach a DLC card.
@@ -1245,7 +1268,7 @@ def _cinter_card_model_source(repo_root: Path) -> tuple[Path, dict[str, Any]]:
     if len(selected) != 1 or selected[0].get("Precision") != "q4_k_m":
         raise RuntimeError("HuggingFace.csv must designate exactly Pleias Q4_K_M for Cinter")
     row = selected[0]
-    folder = builds_root(repo_root) / "Models" / "Catalog" / "pleias-rag-1b" / "q4_k_m"
+    folder = builds_root(repo_root) / "Packs" / "Built" / "Catalog" / "pleias-rag-1b" / "q4_k_m"
     model = folder / row["File Name"]
     manifest = folder / "cinterforge-model.json"
     if not model.is_file() or not manifest.is_file():
@@ -1309,6 +1332,8 @@ def generate_template_cards(repo_root: Path, *, only_templates: set[str] | None 
 
     svg_root = builds_root(repo_root) / "Templates" / "SVG"
     dest_root = build_templates_root(repo_root)
+    installer_root = builds_root(repo_root) / "Templates" / "Installers"
+    installer_root.mkdir(parents=True, exist_ok=True)
     fingerprint_dir = builds_root(repo_root) / "Intermediates" / "Dirty" / "Templates"
     report_path = builds_root(repo_root) / "Templates" / "Manifest" / "template_generation_report.json"
     requested = {name.strip() for name in (only_templates or set()) if name.strip()}
@@ -1362,8 +1387,9 @@ def generate_template_cards(repo_root: Path, *, only_templates: set[str] | None 
     for index, source in enumerate(selected, start=1):
         name = source.stem
         output = dest_root / f"{name}.jpg"
+        installer = installer_root / f"{name}.jpg"
         fingerprint_path = fingerprint_dir / f"{name}.sha256"
-        record: dict[str, Any] = {"template": name, "source": str(source), "output": str(output)}
+        record: dict[str, Any] = {"template": name, "source": str(source), "output": str(output), "installer": str(installer)}
         results.append(record)
         try:
             ET.parse(source)
@@ -1374,6 +1400,18 @@ def generate_template_cards(repo_root: Path, *, only_templates: set[str] | None 
                 fingerprint = hashlib.sha256((fingerprint + ":" +
                     _sha256_file(model)).encode("ascii")).hexdigest()
             if name.casefold() not in forced_keys and output.is_file() and previous == fingerprint:
+                if not installer.is_file():
+                    # First installer-only build: keep the verified full payload
+                    # intact, including Cinter's large embedded model.
+                    with tempfile.TemporaryDirectory(prefix="template-installer-", dir=fingerprint_dir) as work:
+                        face = Path(work) / "Installer.jpg"
+                        _render_svg_card_face(source, face)
+                        listing = dict(_read_card_json(output), contains_payload=False,
+                                       payload_policy="reference_payload_card")
+                        for field in ("asset_list", "asset_manifest", "cinterui", "__extra_json_blobs"):
+                            listing.pop(field, None)
+                        writeEXIF(str(face), json.dumps(listing, ensure_ascii=False), "", "")
+                        os.replace(face, installer)
                 if name.casefold() == "conv-cinter":
                     _cinter_card_report(repo_root, model, output, "unchanged")
                 record["status"] = "unchanged"
@@ -1412,8 +1450,17 @@ def generate_template_cards(repo_root: Path, *, only_templates: set[str] | None 
                     archive.write(source, source.name)
                     if name.casefold() == "conv-cinter":
                         archive.write(model, f"Models/{model.name}", compress_type=zipfile.ZIP_STORED)
+                # The installer has the same rendered face and identity, but no
+                # embedded SVG/model/archive. Only the full Card goes to PlugIns.
+                face = work_dir / "Installer.jpg"
+                shutil.copy2(jpeg, face)
+                listing = dict(metadata, contains_payload=False, payload_policy="reference_payload_card")
+                listing.pop("asset_list", None)
+                listing.pop("cinterui", None)
+                writeEXIF(str(face), json.dumps(listing, ensure_ascii=False), "", "")
                 writeEXIF(str(jpeg), json.dumps(metadata, ensure_ascii=False), "", str(payload_zip))
                 os.replace(jpeg, output)
+                os.replace(face, installer)
             if name.casefold() == "conv-cinter":
                 _cinter_card_report(repo_root, model, output, "generated")
             fingerprint_path.write_text(fingerprint + "\n", encoding="utf-8")
@@ -1748,7 +1795,7 @@ def _pack_card_output_path(repo_root: Path, row_card_path: Any, pack_type: str, 
     """Return the setup/automation-only Pack master card path.
 
     Workbook rows may still point at the old runtime-looking
-    Builds/SteamPipe/PlugIns/Packs or Builds/SteamPipe/Packs locations.  Treat those values
+    Builds/Steam/SteamPipe/PlugIns/Packs or Builds/Steam/SteamPipe/Packs locations.  Treat those values
     as names only: generated Pack masters now live under
     Builds/Intermediates/Packs/PackMasters/<Type> so the DLC tree does not contain
     source/build artifacts.
@@ -1863,8 +1910,8 @@ def _load_pack_dlc_mappings(path: Path | None) -> dict[str, list[dict[str, Any]]
                 "support": cells[1] if len(cells) > 1 else "",
                 "platform": cells[1] if len(cells) > 1 else "",
                 "models_folder_name": _dlc_models_folder_name(dlc_name or first),
-                "models_folder": f"DLC/Models/{_dlc_models_folder_name(dlc_name or first)}",
-                "expected_install_path": f"DLC/Models/{_dlc_models_folder_name(dlc_name or first)}",
+                "models_folder": f"Models/{_dlc_models_folder_name(dlc_name or first)}",
+                "expected_install_path": f"Models/{_dlc_models_folder_name(dlc_name or first)}",
                 "source_sheet": "DLC Mappings",
                 "source_row": row_number,
             }
@@ -1927,7 +1974,7 @@ def _pack_models_folder_name(spec: dict[str, Any]) -> str:
 
 
 def _dlc_models_folder_name(value: Any) -> str:
-    """Return the on-disk DLC/Models folder name for a DLC display name.
+    """Return the on-disk Models folder name for a DLC display name.
 
     Steam product names in the Packs spreadsheet are usually prefixed with
     ``CinterForge -`` while the build/upload folders are intentionally shorter
@@ -1975,13 +2022,10 @@ def _write_pack_payload_card(
     safe_name: str,
     pack_download_size: str,
 ) -> Path | None:
-    """Stage one fully-loaded Pack card into that Pack's own DLC depot folder.
+    """Build one complete Pack Card under Builds/Packs/Built/<content-id>/Cards.
 
-    Packs are Steam DLCs.  The smart thumbnail lives in Builds/SteamPipe/Packs for the
-    UI, but the payload-filled card must be uploaded through the Pack's own depot
-    rooted at Builds/Models/<Pack Steam Name>.  Mapped model/content DLCs are
-    recorded in metadata only; Pack payload cards are not copied into those model
-    folders.
+    Pack masters are lightweight installer faces. Stage copies the full Card
+    into Builds/Packs/Staged; installed payloads belong to native PlugIns/Packs.
     """
     if not source_card_image.is_file():
         fail(f"Missing Pack card face for payload staging: {source_card_image}")
@@ -2306,7 +2350,8 @@ def _pack_data_reference_catalog(repo_root: Path) -> dict[str, dict[str, Any]]:
     """Resolve Story relationships from authored Projects and generated Game/Play."""
     from cf.ifserver.data.project_paths import project_game_root
 
-    projects = builds_root(repo_root) / "InteractiveFiction/Projects"
+    from cf.ifserver.data.project_paths import story_root
+    projects = story_root()
     catalog = {}
     for project in sorted(projects.glob("STORY-*")):
         if not project.is_dir():
@@ -2317,7 +2362,7 @@ def _pack_data_reference_catalog(repo_root: Path) -> dict[str, dict[str, Any]]:
         source = project if series else project_game_root(project)
         catalog[project.name] = {
             "id": project.name, "kind": "interactive-fiction-story-pack",
-            "source": _display_path(repo_root, source), "story_id": project.name,
+            "source": (Path("Projects") / source.relative_to(projects)).as_posix(), "story_id": project.name,
             "title": meta.get("title") or project.name.removeprefix("STORY-").replace("-", " "),
             "project_type": "Series" if series else "Story", "runtime_pack_required": not series,
         }
@@ -2326,7 +2371,8 @@ def _pack_data_reference_catalog(repo_root: Path) -> dict[str, dict[str, Any]]:
 
 def _discovered_pack_specs(repo_root: Path) -> list[dict[str, Any]]:
     root = builds_root(repo_root)
-    return discover_svg_products(root / "Templates/SVG", root / "InteractiveFiction/Projects")
+    from cf.ifserver.data.project_paths import story_root
+    return discover_svg_products(root / "Templates/SVG", story_root())
 
 
 def _folder_owned_pack_cards(repo_root: Path, spec: dict[str, Any]) -> list[str] | None:
@@ -2606,7 +2652,7 @@ def _pack_content_entry(repo_root: Path, card_path: Path) -> dict[str, Any]:
     nested_mod = metadata.get("mod") if isinstance(metadata.get("mod"), dict) else {}
     title = str(metadata.get("title") or metadata.get("Title") or metadata.get("name") or nested_mod.get("name") or card_path.stem).strip()
     card_type = str(metadata.get("card_type") or "")
-    kind = "mod" if "MODS" in card_type.upper() or "/Builds/SteamPipe/Packs/MODS/" in f"/{card_path.as_posix()}" else "template"
+    kind = "mod" if "MODS" in card_type.upper() or "/Builds/Steam/SteamPipe/Packs/MODS/" in f"/{card_path.as_posix()}" else "template"
     entry = {
         "title": title,
         "name": card_path.stem,
@@ -2665,7 +2711,7 @@ def generate_packs(
     pack_specs = _discovered_pack_specs(repo_root)
     _load_cinter_build_helpers()
     # Pack generation consumes the build-time template cards from Builds/Templates.
-    # Runtime DLC/PlugIns is derived later from installed/staged DLC/Models cards;
+    # Runtime PlugIns is derived later from installed/staged Models cards;
     # using it here would deadlock setup because PlugIns intentionally does not
     # exist until after Pack cards have been generated and app-finalized.
     template_root = build_templates_root(repo_root)
@@ -2699,8 +2745,14 @@ def generate_packs(
     written_payload_cards: list[Path] = []
     written_jsons: list[Path] = []
     data_reference_catalog = _pack_data_reference_catalog(repo_root)
-    relationship_sources = sorted({repo_root / str(entry["source"]) for entry in data_reference_catalog.values() if entry.get("source")})
-    source_mtime_paths = [p for p in relationship_sources if p.is_file()]
+    from cf.ifserver.data.project_paths import story_root
+    projects = story_root()
+    # The Pack's own resolved closure, not every Story's modification time,
+    # determines whether the Pack changes. Include the renderer and Card I/O.
+    producer_digest = hashlib.sha256(":".join(_sha256_file(path) for path in (
+        Path(__file__), SERVER_DIR / "cf/imaging/svg_card_compositor.py",
+        SERVER_DIR / "cf/imaging/svg_template_controls.py", SERVER_DIR / "cf/io/CinterUCI.py",
+    )).encode("ascii")).hexdigest()
 
     for pack_index, spec in enumerate(pack_specs, start=1):
         artifact_name = str(spec.get("artifact_name") or f"{spec['kind']}-{spec['name']}")
@@ -2764,7 +2816,7 @@ def generate_packs(
                 # relationships, but update-data did not publish a standalone
                 # story product for them, so there is deliberately no Play payload.
                 continue
-            play_root = repo_root / str(reference['source'])
+            play_root = projects / Path(reference['source']).relative_to('Projects')
             if not (play_root / 'index.html').is_file():
                 fail(f"{story_id}: Update Assets requires a built Play/index.html: {play_root}")
             play_payloads.append((story_id, play_root))
@@ -2781,6 +2833,8 @@ def generate_packs(
         contents = [_pack_content_entry(repo_root, p) for p in cards]
         pack_title = str(spec.get("title") or spec.get("name") or artifact_name)
         pack_kind = _normalize_pack_type(spec.get("kind") or spec.get("raw_type"))
+        previous_manifest = _safe_json_load(pack_json_path) if pack_json_path.is_file() else {}
+        publish_date = str(spec.get("publish_date") or previous_manifest.get("Publish Date") or _pack_publish_date("current_day"))
         pack_manifest = {
             "pack_name": spec.get("name") or pack_title,
             "pack_title": pack_title,
@@ -2801,10 +2855,10 @@ def generate_packs(
                 "required": bool(installer_spec.get("required", True)),
                 "uninstallable": bool(installer_spec.get("uninstallable", True)),
             } if installer_spec else {},
-            "models_root": "Models",
+            "models_root": "Packs/Built",
             "pack_masters_root": "Intermediates/Packs/PackMasters",
-            "legacy_packs_root": "SteamPipe/Packs",
-            "plugins_root": "DLC/PlugIns",
+            "staged_packs_root": "Packs/Staged",
+            "plugins_root": "PlugIns",
             "pack_kind": pack_kind,
             "pack_type": pack_kind,
             "pack_section": pack_kind,
@@ -2812,7 +2866,7 @@ def generate_packs(
             "pack_group": pack_kind,
             "Type": pack_kind,
             "Number": str(spec.get("number") or ""),
-            "Publish Date": str(spec.get("publish_date") or _pack_publish_date("current_day")),
+            "Publish Date": publish_date,
             "Description": str(spec.get("description") or ""),
             "built_in": bool(spec.get("builtin")),
             "pack_card_template": pack_template_name,
@@ -2844,7 +2898,6 @@ def generate_packs(
         }
         # Preserve the identity of an existing loaded master across rebuilds.
         # Numbering must not depend on the subset selected by dirty-target generation.
-        previous_manifest = _safe_json_load(pack_json_path) if pack_json_path.is_file() else {}
         existing_uci = previous_manifest.get("uci")
         if pack_card_path.is_file():
             existing_metadata = _read_card_json(pack_card_path)
@@ -2882,9 +2935,6 @@ def generate_packs(
         pack_download_size = _apply_download_size_aliases(pack_manifest, "", size_bytes=pack_path.stat().st_size)
 
         # The Card depends on the actual finished archive, never the other way round.
-        pack_card_sources = [pack_svg, content_template_svg, pack_template_card_path, pack_path] + cards + source_mtime_paths
-        needs_pack_card = (pack_zip_changed or force_reembed or
-                           not _is_newer_than_any(pack_card_path, pack_card_sources))
         pack_payload = dict(pack_manifest)
         payload_card_path = _pack_payload_card_path(repo_root, spec, safe_name)
         payload_card_ref = _display_path(repo_root, payload_card_path)
@@ -2917,26 +2967,42 @@ def generate_packs(
             "Number": number_text,
             "Title": pack_title,
             "Type": pack_kind,
-            "Publish Date": str(spec.get("publish_date") or _pack_publish_date("current_day")),
+            "Publish Date": publish_date,
             "Description": str(spec.get("description") or ""),
         })
 
-        if needs_pack_card:
+        fingerprint = hashlib.sha256(json.dumps({
+            "producer": producer_digest,
+            "archive": _sha256_file(pack_path),
+            "content_svg": _sha256_file(content_template_svg),
+            "metadata": pack_payload,
+        }, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+        previous_receipt = previous_manifest.get("build_receipt") or {}
+        clean_face = (not force_reembed and not pack_zip_changed
+                      and previous_receipt.get("inputs") == fingerprint
+                      and pack_card_path.is_file()
+                      and previous_receipt.get("face_sha256") == _sha256_file(pack_card_path))
+        if not clean_face:
             svg_path = _render_product_svg(pack_svg, pack_card_path, pack_payload)
             _embed_product_svg(pack_card_path, svg_path, pack_payload)
             log(f"rendered SVG Pack master {pack_card_path.name} template={pack_template_name}")
 
         staged_payload_cards: list[Path] = []
         if stage_payload_cards:
-            staged_payload_card = _write_pack_payload_card(
-                repo_root=repo_root,
-                source_card_image=pack_card_path,
-                pack_path=pack_path,
-                pack_manifest=pack_manifest,
-                spec=spec,
-                safe_name=safe_name,
-                pack_download_size=pack_download_size,
-            )
+            if (clean_face and payload_card_path.is_file()
+                    and previous_receipt.get("payload_sha256") == _sha256_file(payload_card_path)):
+                staged_payload_card = payload_card_path
+                log(f"unchanged Pack payload {safe_name}")
+            else:
+                staged_payload_card = _write_pack_payload_card(
+                    repo_root=repo_root,
+                    source_card_image=pack_card_path,
+                    pack_path=pack_path,
+                    pack_manifest=pack_manifest,
+                    spec=spec,
+                    safe_name=safe_name,
+                    pack_download_size=pack_download_size,
+                )
             # _remove_misplaced_pack_payload_cards(repo_root, safe_name, staged_payload_card)
             staged_payload_cards = [staged_payload_card] if staged_payload_card else []
             written_payload_cards.extend(staged_payload_cards)
@@ -2949,7 +3015,12 @@ def generate_packs(
             pack_manifest["payload_cards"] = []
             pack_manifest["pack_models_folder"] = _display_path(repo_root, build_models_root(repo_root) / _pack_models_folder_name(spec))
             log(f"Pack DLC payload staging disabled by caller for {safe_name}")
-        _write_if_changed(pack_json_path, json.dumps(pack_manifest, indent=2, ensure_ascii=False).encode("utf-8"))
+        receipt = {"inputs": fingerprint, "face_sha256": _sha256_file(pack_card_path)}
+        if staged_payload_cards:
+            receipt["payload_sha256"] = _sha256_file(staged_payload_cards[0])
+        _write_if_changed(pack_json_path, json.dumps(
+            {**pack_manifest, "build_receipt": receipt}, indent=2, ensure_ascii=False
+        ).encode("utf-8"))
 
         written_zips.append(pack_path)
         written_cards.append(pack_card_path)
@@ -2984,18 +3055,18 @@ def generate_packs(
         "source_directory": "Builds/Templates/SVG",
         "unavailable_packs": unavailable_packs,
         "build_roots": {
-            "models": "Builds/Models",
+            "models": "Builds/Packs/Built",
             "pack_masters": "Builds/Intermediates/Packs/PackMasters",
-            "legacy_packs": "Builds/SteamPipe/Packs",
-            "plugins": "Builds/SteamPipe/PlugIns",
-            "manifests": "Builds/Manifest",
+            "staged_packs": "Builds/Packs/Staged",
+            "plugins": "PlugIns",
+            "manifests": "Builds/Packs/Manifest",
             "intermediates": "Builds/Intermediates",
         },
         "runtime_roots": {
             "cards": "Cards",
-            "models": "Models",
-            "packs": "SteamPipe/Packs",
-            "plugins": "SteamPipe/PlugIns",
+            "models": "Packs/Built",
+            "packs": "PlugIns/Packs",
+            "plugins": "PlugIns",
             "manifests": "Manifest",
         },
         "packs": [
@@ -3028,9 +3099,7 @@ def generate_packs(
 
     if selected_card_stems is None:
         _prune_generated_files(packs_root, written_cards, (".jpg", ".zip"))
-    # New Pack masters live under Builds/Intermediates/Packs/PackMasters.  Leave
-    # user/runtime PlugIns content alone, but prune old generated masters from
-    # the legacy Builds/SteamPipe/Packs tree once the replacement masters exist.
+    # Pack masters remain lightweight listing faces. Runtime PlugIns are user state.
     # Stage owns the final flat Pack directory and reconciles its inventory.
     keep_intermediates = written_zips + written_jsons + [manifest_path]
     if selected_card_stems is None:
@@ -3825,7 +3894,7 @@ def validate_declared_production_templates(repo_root: Path, production_csv: Path
             + ", ".join(missing_outputs)
         )
 
-    report_path = builds_root(repo_root) / "Manifest" / "assistant_templates_report.json"
+    report_path = build_reports_root() / "assistant_templates_report.json"
     report = {
         "schema": "cinterforge.assistant-template-validation.v2",
         "status": "valid",
@@ -3893,9 +3962,9 @@ def validate_canonical_svg_templates(repo_root: Path) -> Path:
 
 
 def update_external_dlc_downloads(repo_root: Path) -> None:
-    """Refresh Builds/Models before template/MOD/Pack generation.
+    """Refresh Builds/Packs/Built before template/MOD/Pack generation.
 
-    Repacking uses installer payloads staged under Builds/Models.  Running
+    Repacking uses installer payloads staged under Builds/Packs/Built.  Running
     the downloader first keeps those folders current while the downloader's own
     skip/unchanged logic prevents unnecessary redownloads.  Set
     CINTERFORGE_SKIP_DLC_UPDATE=1 or pass --skip-dlc-update for offline/art-only
@@ -3914,7 +3983,7 @@ def update_external_dlc_downloads(repo_root: Path) -> None:
         sys.executable,
         str(script),
         "--xlsx", str(xlsx),
-        "--root", str(build_models_root(repo_root)),
+        "--root", str(builds_root(repo_root) / "Packs" / "Built"),
         "--skip-bake-plan",
     ]
     log("updating external DLC/model downloads before asset generation...")
@@ -3986,7 +4055,7 @@ def write_build_asset_report(
         }
         log("app-finalize report using completed run outputs; skipped redundant full requirements rescan")
     build_outputs = build_outputs or {}
-    report_root = build_manifests_root(repo_root)
+    report_root = build_reports_root()
     report_root.mkdir(parents=True, exist_ok=True)
     json_path = report_root / "build_asset_manifest.json"
     md_path = report_root / "build_asset_report.md"
@@ -4108,7 +4177,7 @@ def write_universal_payload_report(repo_root: Path, outputs: dict[str, Any]) -> 
     )
 
     root = builds_root(repo_root)
-    report_path = root / "Manifest" / "asset_payload_report.json"
+    report_path = build_reports_root() / "asset_payload_report.json"
     card_roots = [
         ("template", build_templates_root(repo_root)),
         ("mod", build_mods_root(repo_root)),
@@ -4123,7 +4192,7 @@ def write_universal_payload_report(repo_root: Path, outputs: dict[str, Any]) -> 
                 template_status[str(Path(entry["output"]).resolve())] = entry.get("status", "unknown")
 
     # PackMasters are intermediate smart-thumbnail faces. The installable
-    # assets live in the separately staged DLC/Models/<pack>/Cards card.
+    # assets live in the separately staged Models/<pack>/Cards card.
     # Resolve that relationship by the generated card filename, not by
     # assuming the intermediate face contains the installable payload.
     payload_card_index: dict[str, list[Path]] = {}
@@ -4357,11 +4426,11 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--preserve-rendered-packs", action="store_true", help="Update pack payloads/manifests without overwriting existing rendered Pack card JPGs")
     ap.add_argument("--preserve-rendered-mods", action="store_true", help="Update MOD manifests without overwriting existing rendered MOD card JPGs")
     ap.add_argument("--mode", choices=("default", "setup", "app-finalize"), default="default", help="default/setup builds installable baseline Packs; app-finalize preserves browser-rendered MOD and Pack faces while refreshing lightweight metadata and staged payload cards")
-    ap.add_argument("--skip-dlc-update", action="store_true", help="Do not refresh Builds/Models before generating templates/MODs/Packs")
+    ap.add_argument("--skip-dlc-update", action="store_true", help="Do not refresh Builds/Packs/Built before generating templates/MODs/Packs")
     ap.add_argument("--write-pack-archives", dest="write_pack_archives", action="store_true", default=None, help="Force writing Pack archive zips even outside app-finalize")
     ap.add_argument("--skip-pack-archives", dest="write_pack_archives", action="store_false", help="Do not write Pack archive zips")
-    ap.add_argument("--stage-pack-payload-cards", dest="stage_pack_payload_cards", action="store_true", default=None, help="Force staging Pack payload cards into Builds/Models")
-    ap.add_argument("--skip-pack-payload-cards", dest="stage_pack_payload_cards", action="store_false", help="Do not stage Pack payload cards into Builds/Models")
+    ap.add_argument("--stage-pack-payload-cards", dest="stage_pack_payload_cards", action="store_true", default=None, help="Force staging Pack payload cards into Builds/Packs/Built")
+    ap.add_argument("--skip-pack-payload-cards", dest="stage_pack_payload_cards", action="store_false", help="Do not stage Pack payload cards into Builds/Packs/Built")
     ap.add_argument("--dirty-items-file", type=Path, help="Pending Update Artwork file; in app-finalize, process only its dirty MOD/Pack targets")
     ap.add_argument("--only-template", action="append", default=[], help="Generate only the named template card; may be repeated")
     ap.add_argument("--force-template", action="append", default=[], help="Force reconstruction of the named template card; may be repeated")

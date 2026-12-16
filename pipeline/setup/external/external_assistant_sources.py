@@ -286,7 +286,7 @@ def sync_external_assistant_sources(repo_root: Path) -> int:
             "project_changed": project_changed,
             "rag": rag_status,
         })
-    status_path = _external_builds_root(repo_root) / "Manifest" / "external_assistant_sources_status.json"
+    status_path = _external_builds_root(repo_root) / "Intermediates" / "Plugins" / "ExternalSources" / "external_assistant_sources_status.json"
     status_path.parent.mkdir(parents=True, exist_ok=True)
     status_path.write_text(json.dumps({"schema": 1, "sources": statuses}, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     _log(f"External Assistant sync complete assistants={len(projects)} changed={changed}")

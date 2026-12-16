@@ -11,9 +11,9 @@ Installs needed once:
 
 Rules implemented:
   - Reads the workbook tabs.
-  - Outputs everything under Builds/Models by default.
-  - Sheet/tab names with * go under Builds/Models/Core.
-  - Sheet/tab names without * go directly under Builds/Models/<DLC>.
+  - Outputs everything under Builds/Packs/Built by default.
+  - Sheet/tab names with * go under Builds/Packs/Built/Core.
+  - Sheet/tab names without * go directly under Builds/Packs/Built/<DLC>.
   - Creates one folder per model row.
   - Downloads direct URLs into that model folder.
   - Clones repo rows when no direct file URL exists.
@@ -22,11 +22,11 @@ Rules implemented:
   - Copies SDXL style models from the SDXL Base sheet into SDXL Lightning and SDXL Turbo.
   - Writes an ONNX bake plan JSON for the requested SD1.5/SDXL baked models.
   - Skips any model row whose output folder already exists unless --overwrite is passed.
-  - Writes Builds/Models/_download_report.json with status for every spreadsheet row.
+  - Writes Builds/Packs/Built/_download_report.json with status for every spreadsheet row.
 
 Important:
   ONNX LoRA baking needs your actual conversion/baking toolchain. This script writes
-  Builds/Models/_onnx_bake_plan.json with the exact base/style pairs to bake, but it
+  Builds/Packs/Built/_onnx_bake_plan.json with the exact base/style pairs to bake, but it
   does not guess a fake converter command.
 """
 
@@ -55,7 +55,7 @@ if str(BUILD_CINTERFORGE_DIR) not in sys.path:
 CINTERFORGE_SERVER_ROOT = Path(__file__).resolve().parents[3]
 if str(CINTERFORGE_SERVER_ROOT) not in sys.path:
     sys.path.insert(0, str(CINTERFORGE_SERVER_ROOT))
-from cf.io.CinterFileIO import cinterforgeBuildsRootPath, cinterforgeSteamAppInstallRootPath
+from cf.io.CinterFileIO import cinterforgeBuildsRootPath, cinterforgeApplicationRootPath
 
 from common.input_csv import family_exists, load_csv_workbook
 
@@ -418,7 +418,7 @@ def row_matches_requested_dlc(sheet_title: str, row: dict[str, object], requeste
     sheet = clean_sheet_name(sheet_title)
     sheet_norm = normalize_dlc_name(sheet)
 
-    # Normal DLC folders are exactly the workbook tab name under Builds/Models/<sheet>/.
+    # Normal DLC folders are exactly the workbook tab name under Builds/Packs/Built/<sheet>/.
     if bucket == "DLC" and sheet_norm == requested:
         return True
 
@@ -450,9 +450,9 @@ def dlc_payload_root(root: Path, bucket: str, sheet: str) -> Path:
 
     Model DLCs live directly under the canonical Models root:
 
-        Builds/Models/<DLC>/<model_id>/
+        Builds/Packs/Built/<DLC>/<model_id>/
 
-    Core-only support assets still live under Builds/Models/Core/<sheet>/.
+    Core-only support assets still live under Builds/Packs/Built/Core/<sheet>/.
     """
     if bucket == "DLC":
         return root / sheet
@@ -506,7 +506,7 @@ def ensure_sd15_config_repo(root: Path, dry_run: bool = False) -> Path:
     only the small metadata/config files from the official Diffusers SD1.5 repo.
 
     Supported local cache path:
-      Builds/Models/Cache/hf_configs/stable-diffusion-v1-5
+      Builds/Packs/Built/Cache/hf_configs/stable-diffusion-v1-5
 
     No fallback path searching is performed. This is a declared build cache.
     """
@@ -586,7 +586,7 @@ def local_sd15_diffusers_config_sources(root: Path, dry_run: bool = False) -> di
 
     First use the declared SD1.5 DLC model folder if it is a full Diffusers repo.
     If that folder is only a single-file safetensors checkpoint, pull the small
-    config-only Hugging Face snapshot into Builds/Models/Cache/hf_configs.
+    config-only Hugging Face snapshot into Builds/Packs/Built/Cache/hf_configs.
     """
     base_dir = root / "SD 1.5" / "stable-diffusion-1-5"
     base_sources = {
@@ -938,7 +938,7 @@ def snapshot_huggingface_repo(
         raise ValueError(f"WHOLE_REPO_REQUIRED currently requires a Hugging Face repo ID/URL: {repo!r}")
 
     if dest.exists() and any(dest.iterdir()) and not overwrite:
-        manifest_path = dest / ".cinterforge_source.json"
+        manifest_path = dest / "cinterforge_source.json"
         if not manifest_path.exists():
             print(f"    RESUME incomplete repository: {dest}")
         elif builtin_has_weights(dest):
@@ -980,7 +980,7 @@ def snapshot_huggingface_repo(
         "resolved_revision": resolved_revision,
         "acquisition": "huggingface_snapshot",
     }
-    (dest / ".cinterforge_source.json").write_text(
+    (dest / "cinterforge_source.json").write_text(
         json.dumps(source_manifest, indent=2) + "\n", encoding="utf-8"
     )
     return source_manifest
@@ -1339,7 +1339,7 @@ def write_bake_plan(root: Path, items: list[DownloadedItem]) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Download/clone CinterForge DLCs from CSV inputs.")
     parser.add_argument("--input-family", default="CinterForge DLCs")
-    parser.add_argument("--root", default=str(cinterforgeBuildsRootPath() / "Models"))
+    parser.add_argument("--root", default=str(cinterforgeBuildsRootPath() / "Packs" / "Built"))
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--builtins-only", action="store_true", help="Acquire only the five persistent Steam BuiltIn models.")
     parser.add_argument("--overwrite", action="store_true")
@@ -1357,7 +1357,7 @@ def main() -> int:
         fail(f"Model root must be the Models folder, not a nested DLC folder: {root}")
     report_path = Path(args.report).resolve() if args.report else root / "_download_report.json"
     token = os.environ.get("HF_TOKEN")
-    builtin_root = Path(cinterforgeSteamAppInstallRootPath()) / "BuiltIn"
+    builtin_root = Path(cinterforgeApplicationRootPath()) / "BuiltIn"
 
     if not family_exists(xlsx):
         print(f"ERROR: CSV input family not found: {xlsx}", file=sys.stderr)

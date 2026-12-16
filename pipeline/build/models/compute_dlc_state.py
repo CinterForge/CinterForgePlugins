@@ -128,7 +128,7 @@ def iter_model_files(model_root: Path):
 
 def compute(repo_root: Path) -> dict[str, object]:
     script_root = repo_root / "CinterForgeServer" / "cf" / "build_cinterforge"
-    model_root = cinterforgeBuildsRootPath(repo_root) / "Models"
+    model_root = cinterforgeBuildsRootPath(repo_root) / "Packs" / "Built"
     h = hashlib.sha256()
 
     # Hash only authored DLC inputs plus the actual model payload tree. Generated
