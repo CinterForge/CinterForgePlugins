@@ -455,7 +455,7 @@ def test_builtin_model_catalog_and_shared_selector_are_discoverable():
 
     assert pipeline.CATALOG == MODULE.parents[1] / "input" / "HuggingFace.csv"
     catalog = pipeline.entries()
-    assert {item["ID"] for item in catalog if item["Card Payload"] == "Cinter"} == {
+    assert {item["ID"] for item in catalog if item["BuiltIn Owner"] == "Cinter"} == {
         "pleias-rag-1b-q4_k_m"
     }
     selector = pipeline.model_installer()

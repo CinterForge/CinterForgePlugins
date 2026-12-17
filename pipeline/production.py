@@ -39,7 +39,7 @@ GRAPH: dict[str, tuple[tuple[str, str, tuple[str, ...]], ...]] = {
         # Pack or RAG producer consumes the retired data_sources.json output.
         ('assistant-rags', 'RAG/build_assistant_rags.py', ('--repo-root', '{workspace}')),
         ('topic-rags', 'RAG/build_all_rags.py', ('--repo-root', '{workspace}', '--output-root', '{builds}/Intermediates/RAG', '--skip-registry-topics')),
-        # Preserve the loaded Cinter Card Q4 source and prepare standalone model products.
+        # Prepare standalone model products and the shared native Cinter Q4 model.
         ('card-model', 'pipeline/build/models/model_pipeline.py', ('prepare-catalog', '--builds', '{builds}')),
     ),
     'build': (

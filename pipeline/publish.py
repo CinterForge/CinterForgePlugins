@@ -12,6 +12,7 @@ import tempfile
 
 CHANNELS = ('internal', 'beta')
 BUCKET = 'cdn-assets-dev'
+TEMPLATE_PAYLOAD_FORMAT = 'template-svg-rendered-v3'
 
 
 def _json(path: Path) -> dict:
@@ -92,6 +93,8 @@ def _native_products(repo: Path, builds: Path, installer_products: dict) -> dict
 
     generation = _json(_checked_file(builds, 'Templates/Manifest/template_generation_report.json'))
     validation = _json(_checked_file(builds, 'Templates/Manifest/template_validation_report.json'))
+    if generation.get('payload_format') != TEMPLATE_PAYLOAD_FORMAT:
+        raise RuntimeError('Legacy Template payload format; run Plugins Build and Test before Publish')
     templates = generation.get('templates')
     if not isinstance(templates, list) or not templates:
         raise RuntimeError('No generated Templates; run Build first')
@@ -208,6 +211,7 @@ def _native_catalog(builds: Path, installer_products: dict) -> dict:
                 row['built_in'] = True
                 row.pop('installer', None)
     return {'distribution': distribution, 'templates': templates, 'collection': collection,
+            'template_payload_format': generation['payload_format'],
             'third_party_delivery': 'prepared-indexes',
             'installers': installers, 'models': {}, 'databases': installer_products['databases'],
             'forge_models': forge_models,
@@ -443,6 +447,8 @@ def _catalog_reports(builds: Path, manifest: dict, records: list[dict]) -> dict[
     catalog = manifest.get('catalog')
     if not isinstance(catalog, dict):
         raise RuntimeError('Native Plugins manifest is missing the Stage catalog; republish Plugins')
+    if catalog.get('template_payload_format') != TEMPLATE_PAYLOAD_FORMAT:
+        raise RuntimeError('Legacy Template payload distribution; republish Plugins before Setup')
     distribution = catalog.get('distribution')
     templates = catalog.get('templates')
     if (not isinstance(distribution, dict) or distribution.get('schema') != 'cinterforge.pack_dlc_manifest.v1'
@@ -478,7 +484,7 @@ def _catalog_reports(builds: Path, manifest: dict, records: list[dict]) -> dict[
     reports = {
         'Packs/Manifest/pack_dlc_manifest.json': staged_distribution,
         'Templates/Manifest/template_generation_report.json': {
-            'schema': 1, 'phase': 'setup', 'source_root': str(builds / 'Templates/SVG'),
+            'schema': 1, 'phase': 'setup', 'payload_format': TEMPLATE_PAYLOAD_FORMAT, 'source_root': str(builds / 'Templates/SVG'),
             'output_root': str(builds / 'Templates/Output'), 'templates': generation,
         },
     }
@@ -551,6 +557,10 @@ def install(repo: Path, builds: Path, *, channel: str, scope: str) -> dict:
                 previous.update(path.relative_to(builds).as_posix()
                                 for path in (builds / 'Packs/Staged').glob('PACK-*.jpg')
                                 if not path.name.startswith('._'))
+                for folder in ('Templates/Output', 'Templates/Installers'):
+                    previous.update(path.relative_to(builds).as_posix()
+                                    for path in (builds / folder).glob('*.jpg')
+                                    if not path.name.startswith('.'))
             removals[family] = [_stage_target(builds, relative) for relative in sorted(previous - expected)]
         for family, (records, changes) in plans.items():
             for candidate, target in changes:

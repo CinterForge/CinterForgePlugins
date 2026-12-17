@@ -1,5 +1,4 @@
 """Verify model ownership and the loaded Cinter Card's actual input contract."""
-import hashlib
 import json
 import struct
 import zipfile
@@ -17,7 +16,6 @@ sys.path.insert(0, str(PLUGIN_ROOT / "pipeline" / "build"))
 from pipeline.build.models import model_pipeline
 from pipeline.build.models import lifecycle as model_lifecycle
 from pipeline import production
-from assets import generate_build_assets as producer
 
 
 class CinterModelCatalogTest(unittest.TestCase):
@@ -25,7 +23,7 @@ class CinterModelCatalogTest(unittest.TestCase):
         self.assertEqual(model_pipeline.CATALOG, PLUGIN_ROOT / "pipeline/build/models/input/HuggingFace.csv")
         entries = model_pipeline.entries()
         self.assertEqual(len(entries), 7)
-        self.assertEqual([row["ID"] for row in entries if row["Card Payload"] == "Cinter"],
+        self.assertEqual([row["ID"] for row in entries if row["BuiltIn Owner"] == "Cinter"],
                          ["pleias-rag-1b-q4_k_m"])
         self.assertEqual({row["ID"] for row in entries if row["ID"] not in {
             "pleias-rag-1b-q4_k_m", "pleias-rag-1b-q8_0"}}, {
@@ -41,25 +39,61 @@ class CinterModelCatalogTest(unittest.TestCase):
         self.assertEqual(build_catalog.read_catalog(), model_pipeline.entries())
         self.assertEqual(setup_catalog.read_catalog(), model_pipeline.entries())
 
-    def test_card_reads_real_catalog_and_validates_prepared_file(self):
-        row = next(row for row in model_pipeline.entries() if row["Card Payload"] == "Cinter")
+    def test_cinter_model_stages_separately_and_reuses_verified_bytes(self):
+        row = next(row for row in model_pipeline.entries() if row["BuiltIn Owner"] == "Cinter")
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             folder = root / "Packs/Built/Catalog/pleias-rag-1b/q4_k_m"
             folder.mkdir(parents=True)
             model = folder / row["File Name"]
-            model.write_bytes(b"fixture, not a real model")
+            model.write_bytes(b"GGUF fixture")
             manifest = folder / "cinterforge-model.json"
-            metadata = {"precision": "q4_k_m", "filename": model.name, "size": model.stat().st_size}
-            manifest.write_text(json.dumps(metadata))
+            manifest.write_text(json.dumps({"precision": "q4_k_m", "filename": model.name,
+                                            "size": model.stat().st_size}))
+            native = root / "Native"
+            target = model_pipeline.stage_cinter_model(root, native)
+            self.assertEqual(target, native / "Models/BuiltIn" / row["ID"] / model.name)
+            self.assertEqual(target.read_bytes(), model.read_bytes())
+            before = target.stat().st_mtime_ns
+            model_pipeline.stage_cinter_model(root, native)
+            self.assertEqual(target.stat().st_mtime_ns, before)
+            target.write_bytes(b"bad")
+            model_pipeline.stage_cinter_model(root, native)
+            self.assertEqual(target.read_bytes(), model.read_bytes())
+            model.write_bytes(b"wrong size")
+            with self.assertRaisesRegex(RuntimeError, "incomplete model member"):
+                model_pipeline.stage_cinter_model(root, native)
+
+    def test_legacy_distribution_cannot_restore_old_templates(self):
+        from pipeline.publish import _catalog_reports
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(RuntimeError, "Legacy Template payload distribution"):
+                _catalog_reports(Path(tmp), {"catalog": {}}, [])
+
+    def test_full_template_build_reconciles_retired_generated_cards(self):
+        from assets import generate_build_assets as producer
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            svg = root / "Templates/SVG/Assistants/CONV-CINTER.svg"
+            svg.parent.mkdir(parents=True)
+            svg.write_text('<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32">'
+                           '<rect width="32" height="32" fill="blue"/></svg>')
+            for name in ("Output", "Installers"):
+                folder = root / "Templates" / name
+                folder.mkdir(parents=True)
+                (folder / "LAGOMORPH-Retired.jpg").write_bytes(b"obsolete")
             with patch.object(producer, "builds_root", return_value=root):
-                self.assertEqual(producer._cinter_card_model_source(WORKSPACE), (model, metadata))
-                model.write_bytes(b"wrong size")
-                with self.assertRaisesRegex(RuntimeError, "size mismatch"):
-                    producer._cinter_card_model_source(WORKSPACE)
-                model.unlink()
-                with self.assertRaisesRegex(RuntimeError, "model_pipeline.py prepare"):
-                    producer._cinter_card_model_source(WORKSPACE)
+                generated = producer.generate_template_cards(WORKSPACE)
+                self.assertEqual(len(generated), 1)
+                self.assertLess(generated[0].stat().st_size, 1024 * 1024)
+                for name in ("Output", "Installers"):
+                    self.assertEqual({p.name for p in (root / "Templates" / name).glob("*.jpg")},
+                                     {"CONV-CINTER.jpg"})
+                producer.validate_canonical_svg_templates(WORKSPACE)
+                before = generated[0].stat().st_mtime_ns
+                producer.generate_template_cards(WORKSPACE)
+                self.assertEqual(generated[0].stat().st_mtime_ns, before)
 
     def test_asset_verifier_distinguishes_geometry_from_weights(self):
         from pipeline.test.assets.verify_update_assets import verify
@@ -89,7 +123,7 @@ class CinterModelCatalogTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            row = next(row for row in model_pipeline.entries() if row["Card Payload"] == "Cinter")
+            row = next(row for row in model_pipeline.entries() if row["BuiltIn Owner"] == "Cinter")
             folder = root / "Packs/Built/Catalog/pleias-rag-1b/q4_k_m"
             folder.mkdir(parents=True)
             model = folder / row["File Name"]
@@ -102,8 +136,7 @@ class CinterModelCatalogTest(unittest.TestCase):
             svg.parent.mkdir(parents=True)
             svg.write_text('<svg xmlns="http://www.w3.org/2000/svg"/>')
             cinter = root / "Templates/Output/CONV-CINTER.jpg"
-            write_card(cinter, [({"path": svg.name, "type": "file"}, svg.read_bytes()),
-                                ({"path": f"Models/{model.name}", "role": "model-weights"}, weights)])
+            write_card(cinter, [({"path": svg.name, "type": "file"}, svg.read_bytes())])
             reports = root / "Templates/Manifest"
             reports.mkdir()
             (reports / "template_generation_report.json").write_text(json.dumps({"templates": [
@@ -122,9 +155,13 @@ class CinterModelCatalogTest(unittest.TestCase):
             write_card(staged, geometry)
             result = verify(root, full_build=True)
             self.assertTrue(result["ok"], result["errors"])
-            self.assertEqual(result["inspections"]["model_ownership"]["pleias_q4_sha256"],
-                             hashlib.sha256(weights).hexdigest())
-            self.assertTrue(result["inspections"]["model_ownership"]["model_identity_hash_verified"])
+            self.assertEqual(result["inspections"]["model_ownership"]["embedded_model_assets"], [])
+            write_card(cinter, [({"path": svg.name, "type": "file"}, svg.read_bytes()),
+                                ({"path": f"Models/{model.name}", "role": "model-weights"}, weights)])
+            result = verify(root, full_build=True)
+            self.assertFalse(result["ok"])
+            self.assertTrue(any("Unexpected embedded model" in error for error in result["errors"]))
+            write_card(cinter, [({"path": svg.name, "type": "file"}, svg.read_bytes())])
 
             # A genuine unexpected weight file is still rejected, even if
             # it is located inside a Story's playable content.
@@ -139,12 +176,7 @@ class CinterModelCatalogTest(unittest.TestCase):
                     self.assertFalse(result["ok"])
                     self.assertTrue(any(expected in error for error in result["errors"]), result["errors"])
             write_card(built, geometry)
-            model.write_bytes(b"X" + weights[1:])
-            result = verify(root, full_build=True)
-            self.assertIn("Cinter embedded Pleias Q4 SHA-256 differs from prepared GGUF", result["errors"])
-            manifest.unlink()
-            result = verify(root, full_build=True)
-            self.assertTrue(any("Cinter model source manifest missing" in error for error in result["errors"]))
+            self.assertTrue(verify(root, full_build=True)["ok"])
 
     def test_model_selection_owner_and_setup_commands(self):
         selector = model_pipeline.model_installer()

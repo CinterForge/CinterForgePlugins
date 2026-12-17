@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Prepare external model assets and the three Pleias GGUF variants.
 
-Only Pleias Q4 is intended for the Cinter card; this stage downloads sources.
+Pleias Q4 is the shared native Cinter model, never a Card payload.
 It never generates standalone model Packs or performs inference.
 """
 from __future__ import annotations
 import argparse
 import csv
+import hashlib
+import tempfile
 import json
 import os
 from pathlib import Path
@@ -85,7 +87,7 @@ def download_gguf(root, item):
         "source": source,
         "filename": model_file.rfilename,
         "size": expected_size,
-        "card_payload": item["Card Payload"] == "Cinter",
+        "builtin_owner": item["BuiltIn Owner"],
         "status": "downloaded; inference not verified",
     }, indent=2) + "\n", encoding="utf-8")
     print(f"[models] downloaded: Pleias {precision}: {target}", flush=True)
@@ -110,10 +112,10 @@ def entries():
         if item["Precision"]:
             if item["Download Mode"] != "repository" or not item["Revision"]:
                 raise ValueError("GGUF variant requires a repository and revision: " + item["ID"])
-            if item["Card Payload"] not in ("", "Cinter"):
-                raise ValueError("Unsupported card payload owner: " + item["ID"])
-            if (item["Card Payload"] == "Cinter") != (item["Precision"] == "q4_k_m"):
-                raise ValueError("Only Pleias Q4 may be embedded in Cinter")
+            if item["BuiltIn Owner"] not in ("", "Cinter"):
+                raise ValueError("Unsupported built-in model owner: " + item["ID"])
+            if (item["BuiltIn Owner"] == "Cinter") != (item["Precision"] == "q4_k_m"):
+                raise ValueError("Only Pleias Q4 may be designated as Cinter BuiltIn")
         if item["Download Mode"] == "file" and not item["Original Download URL"].startswith("https://"):
             raise ValueError("Missing HTTPS file URL: " + item["ID"])
     return items
@@ -302,6 +304,49 @@ def prepare_catalog(builds: Path) -> None:
         print(f'[models] Catalog payload ready: {item["ID"]}', flush=True)
 
 
+def stage_cinter_model(builds: Path, native_root: Path) -> Path:
+    """Install the verified prepared Q4 model once, outside any Card or application."""
+    selected = [item for item in entries() if item["BuiltIn Owner"] == "Cinter"]
+    if len(selected) != 1 or selected[0]["Precision"] != "q4_k_m":
+        raise ValueError("Exactly one Cinter BuiltIn model (Pleias Q4_K_M) is required")
+    item = selected[0]
+    files = catalog_model_files(builds, item)
+    source = files[item["File Name"]]
+    folder = native_root / "Models" / "BuiltIn" / item["ID"]
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / source.name
+
+    def digest(path):
+        with path.open("rb") as stream:
+            return hashlib.file_digest(stream, "sha256").hexdigest()
+
+    expected = digest(source)
+    if not target.is_file() or digest(target) != expected:
+        with tempfile.TemporaryDirectory(prefix="CinterModel-", dir=folder) as work:
+            candidate = Path(work) / source.name
+            shutil.copyfile(source, candidate)
+            if digest(candidate) != expected:
+                raise RuntimeError(f"Cinter model copy verification failed: {candidate}")
+            os.replace(candidate, target)
+    receipt = json.loads(files["cinterforge-model.json"].read_text(encoding="utf-8"))
+    receipt.pop("card_payload", None)
+    receipt.update(builtin_owner="Cinter", sha256=expected)
+    metadata = folder / "cinterforge-model.json"
+    content = json.dumps(receipt, indent=2, sort_keys=True) + "\n"
+    if not metadata.is_file() or metadata.read_text(encoding="utf-8") != content:
+        metadata.write_text(content, encoding="utf-8")
+    print(f"[models] Cinter BuiltIn verified: {target}", flush=True)
+    return target
+
+
+def native_root() -> Path:
+    server_root = Path(__file__).resolve().parents[4] / "CinterForgeServer"
+    if str(server_root) not in sys.path:
+        sys.path.insert(0, str(server_root))
+    from cf.io.CinterIO import application_root
+    return Path(application_root(create=True))
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=("prepare", "prepare-builtins", "prepare-catalog", "test-catalog"))
@@ -309,6 +354,7 @@ def main():
     args = parser.parse_args()
     if args.mode == "prepare-catalog":
         prepare_catalog(args.builds)
+        stage_cinter_model(args.builds, native_root())
         return
     if args.mode == "test-catalog":
         for item in entries():
@@ -317,12 +363,12 @@ def main():
     if args.mode == "prepare-builtins":
         prepare_builtins(entries())
         return
-    # Only the card-owned Q4 GGUF belongs in Builds. All other model
-    # variants and runtime models are outside the asset preparation contract.
-    card_models = [item for item in entries() if item["Card Payload"] == "Cinter"]
-    if len(card_models) != 1 or card_models[0]["Precision"] != "q4_k_m":
-        raise ValueError("Exactly one Cinter card model (Pleias Q4_K_M) is required")
-    download_gguf(args.builds, card_models[0])
+    # Explicit Q4 acquisition prepares the shared native Cinter model.
+    builtin_models = [item for item in entries() if item["BuiltIn Owner"] == "Cinter"]
+    if len(builtin_models) != 1 or builtin_models[0]["Precision"] != "q4_k_m":
+        raise ValueError("Exactly one Cinter BuiltIn model (Pleias Q4_K_M) is required")
+    download_gguf(args.builds, builtin_models[0])
+    stage_cinter_model(args.builds, native_root())
 
 if __name__ == "__main__":
     main()

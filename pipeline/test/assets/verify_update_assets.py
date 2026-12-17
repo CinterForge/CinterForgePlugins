@@ -498,11 +498,14 @@ def verify(builds_root: Path, *, full_build: bool = False) -> dict:
         relative_path = Path(card["path"])
         if relative_path.parent != Path("Templates/Output"):
             continue
-        expected_svg = svg_root / (relative_path.stem + ".svg")
-        if not expected_svg.is_file():
+        matches = [p for p in _authored_svg_paths(svg_root) if p.stem == relative_path.stem]
+        if len(matches) != 1:
             # Historical output handling is already covered by the canonical
             # template validation report.
             continue
+        expected_svg = matches[0]
+        if len(card.get("embedded_assets", [])) != 1:
+            errors.append(f"Card {card['path']}: canonical template must contain only its SVG")
         embedded = [asset for asset in card.get("embedded_assets", [])
                     if asset.get("path") == expected_svg.name]
         check = {"card": card["path"], "expected_svg": expected_svg.name,
@@ -598,74 +601,16 @@ def verify(builds_root: Path, *, full_build: bool = False) -> dict:
                 f"block={asset.get('block')!r} "
                 f"bytes={asset.get('block_bytes')!r}"
             )
-    # The Cinter conversation card is the explicitly designated owner of the
-    # embedded Pleias Q4_K_M model. Its presence is a release requirement,
-    # not an optional diagnostic warning.
-    cinter_card = "Templates/Output/CONV-CINTER.jpg"
-    cinter_assets = [entry for entry in embedded_model_assets if entry["card"] == cinter_card]
-    q4_assets = [entry for entry in cinter_assets
-                 if "pleias" in str(entry["asset"].get("path") or "").lower()
-                 and "q4_k_m" in str(entry["asset"].get("path") or "").lower()
-                 and str(entry["asset"].get("path") or "").lower().endswith(".gguf")]
-    if len(q4_assets) != 1:
-        errors.append(f"Cinter model requirement: {cinter_card} must embed exactly one Pleias-RAG-1B Q4_K_M GGUF; found {len(q4_assets)}")
-    else:
-        asset = q4_assets[0]["asset"]
-        if not isinstance(asset.get("block_bytes"), int) or asset["block_bytes"] <= 0:
-            errors.append("Cinter model requirement: Pleias Q4 payload block is empty or invalid")
-        else:
-            model_root = builds_root / "Packs/Built/Catalog/pleias-rag-1b/q4_k_m"
-            model_manifest = model_root / "cinterforge-model.json"
-            if not model_manifest.is_file():
-                errors.append(f"Cinter model source manifest missing: {model_manifest}")
-            else:
-                expected = json.loads(model_manifest.read_text(encoding="utf-8"))
-                source = model_root / str(expected.get("filename", ""))
-                if source.name != expected.get("filename") or not source.is_file():
-                    errors.append(f"Cinter model source GGUF missing or invalid: {source}")
-                elif source.stat().st_size != asset["block_bytes"]:
-                    errors.append(f"Cinter embedded model size differs from prepared GGUF: {source}")
-                else:
-                    card_record = next(card for card in inspections["cards"] if card["path"] == cinter_card)
-                    block = asset["block"]
-                    offsets = card_record["payload_offsets"]
-                    actual = hashlib.sha256()
-                    original = hashlib.sha256()
-                    with (builds_root / cinter_card).open("rb") as card_stream, source.open("rb") as model_stream:
-                        card_stream.seek(card_record["offset_declared"] + offsets[block])
-                        remaining = asset["block_bytes"]
-                        while remaining:
-                            chunk = card_stream.read(min(8 * 1024 * 1024, remaining))
-                            if not chunk:
-                                errors.append("Cinter embedded model block truncated")
-                                break
-                            actual.update(chunk)
-                            remaining -= len(chunk)
-                        for chunk in iter(lambda: model_stream.read(8 * 1024 * 1024), b""):
-                            original.update(chunk)
-                    if remaining == 0 and actual.digest() != original.digest():
-                        errors.append("Cinter embedded Pleias Q4 SHA-256 differs from prepared GGUF")
-                    elif remaining == 0:
-                        inspections["model_ownership"]["pleias_q4_sha256"] = actual.hexdigest()
-                        inspections["model_ownership"]["pleias_q4_identity"] = "verified"
-
-    # Only one model is permitted inside any card, and only in its owner.
-    permitted = {(entry["card"], entry["asset"].get("block"))
-                 for entry in q4_assets}
+    # AI inference weights are independent native model assets, never Card
+    # payload members. Geometry and other authored experience assets remain valid.
     for entry in embedded_model_assets:
-        if (entry["card"], entry["asset"].get("block")) not in permitted:
-            if entry not in forbidden:
-                errors.append(f"Unexpected embedded model: card={entry['card']} asset={entry['asset'].get('path')!r}")
+        if entry not in forbidden:
+            errors.append(f"Unexpected embedded model: card={entry['card']} asset={entry['asset'].get('path')!r}")
 
     inspections["model_ownership"] = {
         "model_named_cards": found,
         "embedded_model_assets": embedded_model_assets,
-        "forbidden_embedded_model_assets": forbidden,
-        "required_owner": cinter_card,
-        "pleias_q4_embedded": len(q4_assets) == 1,
-        "pleias_q4_asset": q4_assets[0] if len(q4_assets) == 1 else None,
-        "model_identity_hash_verified": inspections["model_ownership"].get("pleias_q4_identity") == "verified",
-        "pleias_q4_sha256": inspections["model_ownership"].get("pleias_q4_sha256"),
+        "forbidden_embedded_model_assets": embedded_model_assets,
     }
     return {
         "schema": "cinterforge.update-assets-verification.v1",

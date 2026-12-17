@@ -418,7 +418,7 @@ def main(argv: list[str] | None = None) -> int:
             parser.error('use all all publish internal|beta')
         # Run the owning Setup graph before consuming its outputs. Existing
         # producers decide whether acquisition, RAG and the Cinter
-        # Card model need preparation; optional BuiltIn models remain separate.
+        # BuiltIn model need preparation; optional models remain separate.
         for phase in ('setup', 'build', 'stage', 'test'):
             result = globals()[phase](repo, builds, scope=args.scope)
             print(f'[Plugins {phase}] {json.dumps(result, sort_keys=True)}', flush=True)

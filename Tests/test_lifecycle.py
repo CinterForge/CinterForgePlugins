@@ -188,6 +188,7 @@ class PluginsLifecycleTests(unittest.TestCase):
                 'schema': 'cinterforge.pack_dlc_manifest.v1', 'packs': entries,
                 'unavailable_packs': []},
             self.builds / 'Templates/Manifest/template_generation_report.json': {
+                'payload_format': 'template-svg-rendered-v3',
                 'templates': [{'template': 'Test', 'status': 'generated',
                                'source': str(self.builds / 'Templates/SVG/Test.svg'),
                                'output': str(self.builds / 'Templates/Output/Test.jpg')}]},
@@ -523,6 +524,19 @@ class PluginsLifecycleTests(unittest.TestCase):
             self.assertFalse((recipient / 'Steam').exists())
             self.assertFalse((recipient / 'Packs').exists())
             self.assertEqual(list((recipient / 'Intermediates/Plugins/Setup').iterdir()), [])
+
+    def test_publish_rejects_legacy_template_format_before_network(self):
+        from pipeline import publish
+        self.run_all()
+        self.native_publish_fixture()
+        report = self.builds / 'Templates/Manifest/template_generation_report.json'
+        old = json.loads(report.read_text())
+        old.pop('payload_format')
+        report.write_text(json.dumps(old))
+        with mock.patch.object(publish, '_transport') as transport:
+            with self.assertRaisesRegex(RuntimeError, 'Legacy Template payload format'):
+                publish.publish(self.repo, self.builds, channel='beta', scope='all')
+            transport.assert_not_called()
 
     def test_publish_rejects_bad_stage_before_network(self):
         from pipeline import publish

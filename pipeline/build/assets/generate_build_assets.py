@@ -1183,7 +1183,7 @@ def _stage_assistant_generated_rag(template_folder: Path, rag_dir: Path | None, 
 
 # Increment when the embedded template payload contract changes. The stamp is
 # included in source fingerprints so existing cards migrate on --update-assets.
-TEMPLATE_PAYLOAD_FORMAT = "template-svg-rendered-v2"
+TEMPLATE_PAYLOAD_FORMAT = "template-svg-rendered-v3"
 
 
 def _render_svg_card_face(svg_path: Path, jpeg_path: Path, *, composed_svg: bytes | None = None) -> None:
@@ -1256,67 +1256,6 @@ def _embed_product_svg(jpeg_path: Path, svg_path: Path, metadata: dict[str, Any]
         archive_path.unlink(missing_ok=True)
 
 
-def _cinter_card_model_source(repo_root: Path) -> tuple[Path, dict[str, Any]]:
-    """Resolve the sole card-embedded model from the authored HuggingFace catalog."""
-    # The model owner has the single authored catalog, shared with BuiltIn preparation.
-    plugin_root = SCRIPT_DIR.parents[2]
-    if str(plugin_root) not in sys.path:
-        sys.path.insert(0, str(plugin_root))
-    from pipeline.build.models.model_pipeline import entries
-
-    selected = [row for row in entries() if row.get("Card Payload") == "Cinter"]
-    if len(selected) != 1 or selected[0].get("Precision") != "q4_k_m":
-        raise RuntimeError("HuggingFace.csv must designate exactly Pleias Q4_K_M for Cinter")
-    row = selected[0]
-    folder = builds_root(repo_root) / "Packs" / "Built" / "Catalog" / "pleias-rag-1b" / "q4_k_m"
-    model = folder / row["File Name"]
-    manifest = folder / "cinterforge-model.json"
-    if not model.is_file() or not manifest.is_file():
-        raise RuntimeError(
-            f"Cinter Card requires prepared Pleias Q4 model and manifest: {folder}. "
-            "Run Plugins model preparation: "
-            "python3 pipeline/build/models/model_pipeline.py prepare --builds <shared Builds path>"
-        )
-    metadata = json.loads(manifest.read_text(encoding="utf-8"))
-    if metadata.get("precision") != "q4_k_m" or metadata.get("filename") != model.name:
-        raise RuntimeError(f"Pleias Q4 preparation manifest disagrees with HuggingFace.csv: {manifest}")
-    if model.stat().st_size != metadata.get("size"):
-        raise RuntimeError(f"Pleias Q4 size mismatch: {model}")
-    return model, metadata
-
-
-def _cinter_card_report(repo_root: Path, model: Path, card: Path, status: str) -> None:
-    """Verify embedded model by inspecting the card's native v3 block manifest."""
-    from cf.io.CinterUCI import _read_embedded_payload_blocks_from_card, _v3_asset_manifest_from_blocks
-    output = builds_root(repo_root) / "Templates" / "Manifest" / "cinter_model_payload_report.json"
-    output.parent.mkdir(parents=True, exist_ok=True)
-    report = {"schema": "cinterforge.cinter-model-payload.v1", "card": str(card),
-              "source": str(model), "asset": f"Models/{model.name}",
-              "expected_bytes": model.stat().st_size, "generation": status, "ok": False}
-    try:
-        blocks, version = _read_embedded_payload_blocks_from_card(str(card))
-        manifest = _v3_asset_manifest_from_blocks(blocks)
-        matches = [entry for entry in (manifest or {}).get("assets", [])
-                   if entry.get("path") == report["asset"]]
-        if version != 3 or len(matches) != 1:
-            raise RuntimeError("Cinter card missing exactly one Pleias Q4 native payload block")
-        entry = matches[0]
-        payload = blocks[int(entry["block"])]
-        report["embedded_bytes"] = len(payload)
-        report["source_sha256"] = _sha256_file(model)
-        report["embedded_sha256"] = hashlib.sha256(payload).hexdigest()
-        report["ok"] = (len(payload) == report["expected_bytes"] and
-                        report["source_sha256"] == report["embedded_sha256"])
-        if not report["ok"]:
-            raise RuntimeError("Embedded Pleias Q4 does not match prepared model")
-    except Exception as error:
-        report["error"] = f"{type(error).__name__}: {error}"
-    output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-    log(f"Cinter model payload verification: ok={report['ok']} report={output}")
-    if not report["ok"]:
-        raise RuntimeError(f"Cinter model payload verification failed; see {output}")
-
-
 def generate_template_cards(repo_root: Path, *, only_templates: set[str] | None = None, force_templates: set[str] | None = None) -> list[Path]:
     """Build template JPEG cards directly from canonical Builds/Templates/SVG.
 
@@ -1344,7 +1283,8 @@ def generate_template_cards(repo_root: Path, *, only_templates: set[str] | None 
     def report() -> None:
         report_path.parent.mkdir(parents=True, exist_ok=True)
         report_path.write_text(
-            json.dumps({"schema": 1, "source_root": str(svg_root),
+            json.dumps({"schema": 1, "payload_format": TEMPLATE_PAYLOAD_FORMAT,
+                        "source_root": str(svg_root),
                         "output_root": str(dest_root), "templates": results},
                        indent=2, ensure_ascii=False) + "\n",
             encoding="utf-8",
@@ -1395,14 +1335,9 @@ def generate_template_cards(repo_root: Path, *, only_templates: set[str] | None 
             ET.parse(source)
             fingerprint = hashlib.sha256((TEMPLATE_PAYLOAD_FORMAT + ":svg-native-v1:").encode("ascii") + source.read_bytes()).hexdigest()
             previous = fingerprint_path.read_text(encoding="utf-8").strip() if fingerprint_path.is_file() else ""
-            if name.casefold() == "conv-cinter":
-                model, model_metadata = _cinter_card_model_source(repo_root)
-                fingerprint = hashlib.sha256((fingerprint + ":" +
-                    _sha256_file(model)).encode("ascii")).hexdigest()
             if name.casefold() not in forced_keys and output.is_file() and previous == fingerprint:
                 if not installer.is_file():
-                    # First installer-only build: keep the verified full payload
-                    # intact, including Cinter's large embedded model.
+                    # Recreate only the missing listing face.
                     with tempfile.TemporaryDirectory(prefix="template-installer-", dir=fingerprint_dir) as work:
                         face = Path(work) / "Installer.jpg"
                         _render_svg_card_face(source, face)
@@ -1412,8 +1347,6 @@ def generate_template_cards(repo_root: Path, *, only_templates: set[str] | None 
                             listing.pop(field, None)
                         writeEXIF(str(face), json.dumps(listing, ensure_ascii=False), "", "")
                         os.replace(face, installer)
-                if name.casefold() == "conv-cinter":
-                    _cinter_card_report(repo_root, model, output, "unchanged")
                 record["status"] = "unchanged"
                 generated.append(output)
                 log(f"SVG template unchanged: {name}")
@@ -1448,10 +1381,8 @@ def generate_template_cards(repo_root: Path, *, only_templates: set[str] | None 
                 }
                 with zipfile.ZipFile(payload_zip, "w", compression=zipfile.ZIP_DEFLATED) as archive:
                     archive.write(source, source.name)
-                    if name.casefold() == "conv-cinter":
-                        archive.write(model, f"Models/{model.name}", compress_type=zipfile.ZIP_STORED)
                 # The installer has the same rendered face and identity, but no
-                # embedded SVG/model/archive. Only the full Card goes to PlugIns.
+                # embedded SVG/archive. Only the full Card goes to PlugIns.
                 face = work_dir / "Installer.jpg"
                 shutil.copy2(jpeg, face)
                 listing = dict(metadata, contains_payload=False, payload_policy="reference_payload_card")
@@ -1461,8 +1392,6 @@ def generate_template_cards(repo_root: Path, *, only_templates: set[str] | None 
                 writeEXIF(str(jpeg), json.dumps(metadata, ensure_ascii=False), "", str(payload_zip))
                 os.replace(jpeg, output)
                 os.replace(face, installer)
-            if name.casefold() == "conv-cinter":
-                _cinter_card_report(repo_root, model, output, "generated")
             fingerprint_path.write_text(fingerprint + "\n", encoding="utf-8")
             record["status"] = "generated"
             record["bytes"] = output.stat().st_size
@@ -1474,6 +1403,15 @@ def generate_template_cards(repo_root: Path, *, only_templates: set[str] | None 
             report()
             fail(f"SVG template generation failed: {name} source={source}: {exc}")
 
+    # The full build owns both flat generated JPEG directories. Selective
+    # generation must never remove unrelated current outputs.
+    if not requested_keys:
+        for folder in (dest_root, installer_root):
+            _prune_generated_files(folder, [folder / f"{source.stem}.jpg"
+                                             for source in svg_sources.values()], (".jpg", ".jpeg"))
+        _prune_generated_files(fingerprint_dir, [fingerprint_dir / f"{source.stem}.sha256"
+                                                 for source in svg_sources.values()], (".sha256",))
+        (report_path.parent / "cinter_model_payload_report.json").unlink(missing_ok=True)
     report()
     log(f"SVG template generation complete: selected={len(selected)} generated={sum(r['status'] == 'generated' for r in results)} unchanged={sum(r['status'] == 'unchanged' for r in results)} report={report_path}")
     return generated
@@ -3917,8 +3855,8 @@ def validate_declared_production_templates(repo_root: Path, production_csv: Path
 def validate_canonical_svg_templates(repo_root: Path) -> Path:
     """Validate SVG-to-JPEG coverage without consulting legacy PSD manifests.
 
-    Outputs are producer-owned under the sibling Builds tree. Extra historical
-    JPEGs are reported but never treated as authored template declarations.
+    Outputs are producer-owned under the sibling Builds tree. Historical
+    JPEGs must be reconciled by the full producer.
     """
     root = builds_root(repo_root) / "Templates"
     svg_root = root / "SVG"
@@ -3942,12 +3880,21 @@ def validate_canonical_svg_templates(repo_root: Path) -> Path:
     outputs = {p.stem.casefold(): p for p in output_root.glob("*.jpg") if p.is_file()}
     missing = [str(path) for key, path in sources.items() if key not in outputs]
     extras = [str(path) for key, path in outputs.items() if key not in sources]
+    installer_root = root / "Installers"
+    expected_names = {f"{source.stem}.jpg" for source in sources.values()}
+    for folder in (output_root, installer_root):
+        actual_names = {p.name for p in folder.iterdir()
+                        if p.is_file() and p.suffix.lower() in (".jpg", ".jpeg")} if folder.is_dir() else set()
+        missing.extend(str(folder / name) for name in sorted(expected_names - actual_names)
+                       if str(folder / name) not in missing)
+        extras.extend(str(folder / name) for name in sorted(actual_names - expected_names)
+                      if str(folder / name) not in extras)
     records = [{"template": source.stem, "source": str(source),
                 "output": str(outputs[key]) if key in outputs else "",
                 "status": "present" if key in outputs else "missing"}
                for key, source in sources.items()]
     report = {"schema": "cinterforge.svg-template-validation.v1",
-              "status": "failed" if missing else "valid",
+              "status": "failed" if missing or extras else "valid",
               "source_root": str(svg_root), "output_root": str(output_root),
               "declared_svgs": len(sources), "generated_outputs": len(outputs),
               "missing_outputs": missing, "unmatched_historical_outputs": extras,
@@ -3956,8 +3903,8 @@ def validate_canonical_svg_templates(repo_root: Path) -> Path:
     _write_if_changed(report_path, (json.dumps(report, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
     log(f"canonical SVG validation: status={report['status']} svgs={len(sources)} "
         f"outputs={len(outputs)} missing={len(missing)} unmatched={len(extras)} report={report_path}")
-    if missing:
-        fail(f"Missing generated JPEGs for {len(missing)} canonical SVG templates; see {report_path}")
+    if missing or extras:
+        fail(f"Canonical JPEG inventory differs: missing={len(missing)} obsolete={len(extras)}; see {report_path}")
     return report_path
 
 
