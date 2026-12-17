@@ -79,6 +79,11 @@ class CinterModelCatalogTest(unittest.TestCase):
             svg.parent.mkdir(parents=True)
             svg.write_text('<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32">'
                            '<rect width="32" height="32" fill="blue"/></svg>')
+            rag = root / "Templates/RAG/cinter"
+            rag.mkdir(parents=True)
+            (rag / "manifest.json").write_text('{"rag_pack_id":"rag.cinter"}')
+            (rag / "records.jsonl").write_text('{"text":"fixture"}\n')
+            (rag / "sources.json").write_text('[]')
             for name in ("Output", "Installers"):
                 folder = root / "Templates" / name
                 folder.mkdir(parents=True)
@@ -94,6 +99,9 @@ class CinterModelCatalogTest(unittest.TestCase):
                 generated = producer.generate_template_cards(WORKSPACE)
                 self.assertEqual(len(generated), 1)
                 self.assertLess(generated[0].stat().st_size, 1024 * 1024)
+                from cf.io.CinterUCI import get_embedded_asset_from_card
+                self.assertTrue(get_embedded_asset_from_card(str(generated[0]), "CONV-CINTER.js"))
+                self.assertTrue(get_embedded_asset_from_card(str(generated[0]), "RAG/manifest.json"))
                 for name in ("Output", "Installers"):
                     self.assertEqual({p.name for p in (root / "Templates" / name).glob("*.jpg")},
                                      {"CONV-CINTER.jpg"})

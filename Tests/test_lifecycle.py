@@ -1001,6 +1001,50 @@ build_if_story_pack_bundle.validate_bundle(out)
                                     cwd=workspace, env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+            # Same sealed toolchain, but authoring Python must now be imported
+            # from the real sibling in local dev. Do not resolve Tools from it.
+            dev_server = workspace / 'CinterForgeServer'
+            shutil.copytree(server, dev_server, copy_function=os.link)
+            shutil.copy2(original / 'CinterCore.py', dev_server / 'CinterCore.py')
+            dev_code = """
+import sys, os
+from pathlib import Path
+from unittest.mock import patch
+local, workspace, builds, toolchain = map(Path, sys.argv[1:])
+sys.path.insert(0, str(local))
+import build_projects
+server = build_projects.configure(builds, toolchain)
+from cf.io.CinterIO import cinterforgeSourceRootPath, cinterforgeBuildsRootPath
+from cf.build_cinterforge.interactiveFiction import lifecycle, build_if_inform_toolchain
+from pack_producers import build_if_story_pack_bundle
+assert server == workspace / 'CinterForgeServer'
+assert cinterforgeSourceRootPath() == server
+assert cinterforgeBuildsRootPath() == builds
+assert Path(lifecycle.__file__).is_relative_to(server)
+assert Path(os.environ['CINTERFORGE_IF_BROWSER_CODE_ROOT']).is_relative_to(toolchain)
+tools = toolchain / 'Tools'
+with patch.object(lifecycle, 'native_target', return_value=('mac', 'arm64')), \
+     patch.object(lifecycle, '_validate_tools', return_value={'home': tools / 'Inform7', 'dot': tools / 'bin/dot'}) as check, \
+     patch.object(build_if_inform_toolchain, 'require_standalone_inform6', return_value=tools / 'bin/inform6') as inform6, \
+     patch.object(lifecycle, '_validate_source_backed_release_readiness'), \
+     patch.object(build_if_story_pack_bundle, 'validate_bundle'):
+    build_projects.execute('stage', builds, server)
+    check.assert_called_once_with(tools, 'mac', 'arm64')
+    inform6.assert_called_once_with(tools, 'mac')
+os.environ.pop('CINTERFORGE_LOCAL_DEV')
+try:
+    cinterforgeSourceRootPath()
+except RuntimeError as exc:
+    assert 'Invalid packaged IF toolchain root' in str(exc)
+else:
+    raise AssertionError('Release must reject mixed source/toolchain origins')
+"""
+            env['CINTERFORGE_LOCAL_DEV'] = '1'
+            result = subprocess.run([sys.executable, '-B', '-I', '-c', dev_code, str(local),
+                                     str(workspace), str(builds), str(toolchain)],
+                                    cwd=workspace, env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_explicit_svg_entrypoint_loads_without_retired_psd_imports(self):
         import subprocess
         import sys

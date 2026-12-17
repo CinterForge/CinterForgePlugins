@@ -25,6 +25,26 @@ MOD = "INSTALL-Mod-amd-realesrgan-x4plus"
 
 
 class SvgProductPipelineTest(unittest.TestCase):
+    def test_svg_runtime_payload_resolves_authored_family_and_rag(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            rag = root / "Templates/RAG/cinter"
+            rag.mkdir(parents=True)
+            for name in ("manifest.json", "records.jsonl", "sources.json", "faq.json"):
+                (rag / name).write_text("{}")
+            with patch.object(producer, "builds_root", return_value=root):
+                gold = producer._svg_template_runtime_members(WORKSPACE, "AICTRL-Full-Gold")
+                self.assertIn("AICTRL-Full.js", gold)
+                self.assertIn('RegisterCinterForgePlugin("AICTRL-Full-Gold"',
+                              gold["AICTRL-Full.js"].read_text())
+                cinter = producer._svg_template_runtime_members(WORKSPACE, "CONV-CINTER")
+                self.assertIn("CONV-CINTER.js", cinter)
+                self.assertEqual(cinter["RAG/faq.json"], rag / "faq.json")
+                (rag / "records.jsonl").unlink()
+                with self.assertRaisesRegex(RuntimeError, "Incomplete RAG"):
+                    producer._svg_template_runtime_members(WORKSPACE, "CONV-CINTER")
+                self.assertEqual(producer._svg_template_runtime_members(WORKSPACE, "No-Plugin"), {})
+
     def test_real_pack_and_mod_identity(self):
         face = producer._pack_template_svg_from_spec(
             WORKSPACE, {"pack_path": f"Retired/PSD/{LOBBY}.psd"}

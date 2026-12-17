@@ -1317,6 +1317,40 @@ def _cinter_card_report(repo_root: Path, model: Path, card: Path, status: str) -
         raise RuntimeError(f"Cinter model payload verification failed; see {output}")
 
 
+def _svg_template_runtime_members(repo_root: Path, name: str) -> dict[str, Path]:
+    """Bind canonical SVG identities to their authored plugin and generated RAG.
+
+    The SVG controls the face, not the runtime payload. Family variants use the
+    same most-specific-first lookup as the Card viewer. Only the declared RAG
+    owner is allowed to supply RAG members; external model/DB blobs remain under
+    the separate installer reference contract.
+    """
+    members: dict[str, Path] = {}
+    stem = name
+    while stem:
+        script = _assistant_owned_file(repo_root, stem + ".js")
+        if script is not None:
+            members[script.name] = script
+            for suffix in (".json", ".template.json", ".sources.json"):
+                companion = script.with_name(stem + suffix)
+                if companion.is_file():
+                    members[companion.name] = companion
+            break
+        stem = stem.rpartition("-")[0]
+    # The existing AI Control and Cinter workspaces require these plugins.
+    if (name == "CONV-CINTER" or name.startswith("AICTRL-Full")) and not any(
+        member.endswith(".js") for member in members
+    ):
+        raise RuntimeError(f"Missing authored template plugin: {name}")
+    if name.startswith("CONV-"):
+        rag_root = builds_root(repo_root) / "Templates" / "RAG" / name[5:].casefold()
+        if name == "CONV-CINTER" or rag_root.is_dir():
+            rag_dir, files = _assistant_generated_rag_files(repo_root, {}, name)
+            for path in files:
+                members[(Path("RAG") / path.relative_to(rag_dir)).as_posix()] = path
+    return members
+
+
 def generate_template_cards(repo_root: Path, *, only_templates: set[str] | None = None, force_templates: set[str] | None = None) -> list[Path]:
     """Build template JPEG cards directly from canonical Builds/Templates/SVG.
 
@@ -1408,6 +1442,14 @@ def generate_template_cards(repo_root: Path, *, only_templates: set[str] | None 
             if name == "CONV-CINTER":
                 model, model_metadata = _cinter_card_model_source(repo_root)
                 fingerprint = hashlib.sha256((fingerprint + ":" + _sha256_file(model)).encode("ascii")).hexdigest()
+            runtime_members = _svg_template_runtime_members(repo_root, name)
+            if runtime_members:
+                runtime_fingerprint = hashlib.sha256()
+                for member_name, member_path in sorted(runtime_members.items()):
+                    runtime_fingerprint.update(member_name.encode("utf-8") + b"\0")
+                    runtime_fingerprint.update(_sha256_file(member_path).encode("ascii"))
+                fingerprint = hashlib.sha256((fingerprint + ":runtime-payload-v1:" +
+                                              runtime_fingerprint.hexdigest()).encode("ascii")).hexdigest()
             previous = fingerprint_path.read_text(encoding="utf-8").strip() if fingerprint_path.is_file() else ""
             if name.casefold() not in forced_keys and output.is_file() and previous == fingerprint:
                 if not installer.is_file() or _sha256_file(installer) != _sha256_file(output):
@@ -1458,8 +1500,18 @@ def generate_template_cards(repo_root: Path, *, only_templates: set[str] | None 
                     metadata["asset_list"].append({"path": member, "name": Path(member).name,
                                                    "mime": "application/json", "size": len(reference_bytes),
                                                    "role": "payload-reference"})
+                for member_name, member_path in sorted(runtime_members.items()):
+                    metadata["asset_list"].append({
+                        "path": member_name, "name": Path(member_name).name,
+                        "mime": mimetypes.guess_type(member_name)[0] or "application/octet-stream",
+                        "size": member_path.stat().st_size,
+                        "role": "rag" if member_name.startswith("RAG/") else "plugin",
+                    })
+                    metadata["cinterui"]["source_files"].append(member_name)
                 with zipfile.ZipFile(payload_zip, "w", compression=zipfile.ZIP_DEFLATED) as archive:
                     archive.write(source, source.name)
+                    for member_name, member_path in sorted(runtime_members.items()):
+                        archive.write(member_path, member_name)
                     if name == "CONV-CINTER":
                         archive.write(model, f"Models/{model.name}", compress_type=zipfile.ZIP_STORED)
                     if reference is not None:

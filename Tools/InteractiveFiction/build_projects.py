@@ -95,7 +95,9 @@ def execute(phase: str, builds: Path, server: Path) -> None:
     starter = root / 'Intermediates/Interactive Fiction Starter Pack'
     catalog = root / 'Intermediates/ProductStaging/Interactive Fiction Starter Pack/interactive_fiction.json'
     # RuntimeEnv's native tools and compiler library are the already-tested bytes.
-    tools_root = server.parent / 'Tools'
+    # Source selection and native-tool selection are independent in local dev.
+    # configure() binds this to the verified, extracted RuntimeEnv in both modes.
+    tools_root = Path(os.environ['CINTERFORGE_IF_RUNTIME_ROOT'])
     system, arch = lifecycle.native_target()
     tools = lifecycle._validate_tools(tools_root, system, arch)
     os.environ.update(CINTERFORGE_INFORM_HOME=str(tools['home']),
