@@ -22,11 +22,13 @@ def runtime_toolchain() -> Path:
 
 
 def configure(builds: Path, toolchain: Path) -> Path:
-    """Bind only the accepted runtime, not an adjacent Server source checkout."""
+    """Use the sealed tools; explicit local development uses current Server code."""
     toolchain = toolchain.resolve()
     server = toolchain / 'CinterForgeServer'
     browser = server / 'cf/ifserver/resources/Code'
     tools = toolchain / 'Tools'
+    if os.environ.get('CINTERFORGE_LOCAL_DEV') == '1':
+        server = WORKSPACE / 'CinterForgeServer'
     required = (server / 'cf/io/CinterIO.py',
                 server / 'cf/ifserver/maintenance/update_data.py',
                 server / 'ServerSDK/Common/InteractiveFiction/StoryEntities.py',

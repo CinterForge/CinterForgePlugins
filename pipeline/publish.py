@@ -50,14 +50,15 @@ def _jpeg(root: Path, relative: str) -> Path:
     return path
 
 
-def _native_products(repo: Path, builds: Path, installer_products: dict) -> dict[str, Path]:
+def _native_products(repo: Path, builds: Path, installer_products: dict, *, require_test: bool = True) -> dict[str, Path]:
     from pipeline.test.assets.verify_update_assets import (
         verify_staged_products, verify_template_selection,
     )
 
-    tested = _json(_checked_file(builds, 'Intermediates/UpdateAssets/asset_verification_report.json'))
-    if tested.get('ok') is not True:
-        raise RuntimeError('Plugins Test has not passed; run Test before Publish')
+    if require_test:
+        tested = _json(_checked_file(builds, 'Intermediates/UpdateAssets/asset_verification_report.json'))
+        if tested.get('ok') is not True:
+            raise RuntimeError('Plugins Test has not passed; run Test before Publish')
     distribution = _json(_checked_file(builds, 'Packs/Manifest/pack_dlc_manifest.json'))
     entries = distribution.get('packs')
     if not isinstance(entries, list) or not entries:
@@ -84,12 +85,12 @@ def _native_products(repo: Path, builds: Path, installer_products: dict) -> dict
         if _digest(source) != _digest(staged):
             raise RuntimeError(f'{identity}: staged Pack payload differs from Build')
         products[f'Packs/{identity}.jpg'] = staged
-        face = _jpeg(builds, f'Intermediates/Packs/PackMasters/{identity}.jpg')
-        products[f'Catalog/Packs/{identity}.jpg'] = face
+        products[f'Catalog/Packs/{identity}.jpg'] = staged
 
-    verified = verify_staged_products(builds, repo.parent)
-    if not verified['ok']:
-        raise RuntimeError('Plugins Stage verification failed: ' + '; '.join(verified['errors']))
+    if require_test:
+        verified = verify_staged_products(builds, repo.parent)
+        if not verified['ok']:
+            raise RuntimeError('Plugins Stage verification failed: ' + '; '.join(verified['errors']))
 
     generation = _json(_checked_file(builds, 'Templates/Manifest/template_generation_report.json'))
     validation = _json(_checked_file(builds, 'Templates/Manifest/template_validation_report.json'))
@@ -107,7 +108,7 @@ def _native_products(repo: Path, builds: Path, installer_products: dict) -> dict
         name = entry['template']
         if entry.get('status') not in ('unchanged', 'generated') or Path(name).name != name:
             raise RuntimeError(f'Invalid generated Template record: {name}')
-        products[f'Catalog/Templates/{name}.jpg'] = _jpeg(builds, f'Templates/Installers/{name}.jpg')
+        products[f'Catalog/Templates/{name}.jpg'] = _jpeg(builds, f'Templates/Output/{name}.jpg')
         products[f'Templates/{name}.jpg'] = _jpeg(builds, f'Templates/Output/{name}.jpg')
     # Publish prepared database indexes separately from Card faces. Never publish source assets or model weights.
     from pipeline.payloads import source_path
@@ -117,7 +118,7 @@ def _native_products(repo: Path, builds: Path, installer_products: dict) -> dict
         relative = row['pack_card_image']
         if relative in products:
             raise RuntimeError(f'Duplicate Catalog product: {relative}')
-        face = _jpeg(builds, f'Templates/Installers/{row["template_id"]}.jpg')
+        face = _jpeg(builds, f'Templates/Output/{row["template_id"]}.jpg')
         staged_face = _jpeg(builds, f'Intermediates/Packs/PackMasters/{row["content_id"]}.jpg')
         if _digest(face) != _digest(staged_face):
             raise RuntimeError(f'Stale staged Catalog face: {staged_face}')
@@ -127,7 +128,7 @@ def _native_products(repo: Path, builds: Path, installer_products: dict) -> dict
         relative = f'Catalog/Packs/{row["content_id"]}.jpg'
         if relative in products:
             raise RuntimeError(f'Duplicate unavailable Catalog product: {relative}')
-        face = _jpeg(builds, f'Templates/Installers/{row["template_id"]}.jpg')
+        face = _jpeg(builds, f'Templates/Output/{row["template_id"]}.jpg')
         staged_face = _jpeg(builds, f'Intermediates/Packs/PackMasters/{row["content_id"]}.jpg')
         if _digest(face) != _digest(staged_face):
             raise RuntimeError(f'Stale staged Catalog face: {staged_face}')
@@ -206,11 +207,20 @@ def _native_catalog(builds: Path, installer_products: dict) -> dict:
     for row in installers:
         if row.get('payload_kind') == 'model':
             row['owner'] = 'cinter' if row['model_id'].startswith('pleias-') else 'forge-ai-control'
-            if row['model_id'].startswith('pleias-'):
+            if row['model_id'] == 'pleias-rag-1b-q4_k_m':
                 row['acquisition'] = 'built_in'
                 row['built_in'] = True
                 row.pop('installer', None)
+    builtin_model = None
+    if any(entry['template'] == 'CONV-CINTER' for entry in templates):
+        builtin_report = _json(builds / 'Templates/Manifest/cinter_model_payload_report.json')
+        if builtin_report.get('ok') is not True:
+            raise RuntimeError('Built-in Cinter model payload has not been verified')
+        builtin_model = {'id': 'pleias-rag-1b-q4_k_m', 'card': 'Templates/CONV-CINTER.jpg',
+                         'asset': builtin_report['asset'], 'bytes': builtin_report['embedded_bytes'],
+                         'sha256': builtin_report['embedded_sha256']}
     return {'distribution': distribution, 'templates': templates, 'collection': collection,
+            'builtin_model': builtin_model,
             'template_payload_format': generation['payload_format'],
             'third_party_delivery': 'prepared-indexes',
             'installers': installers, 'models': {}, 'databases': installer_products['databases'],
@@ -283,6 +293,34 @@ def _config(r2):
                   os.environ.get('CINTER_CLOUDFLARE_CONFIG') or
                   str(Path.home() / 'cfdev/config.json')).expanduser()
     return r2._load_config(config, 'auto', required_bucket=BUCKET)
+
+
+def local_catalog(repo: Path, builds: Path, destination: Path) -> dict:
+    """Describe existing Build/Stage products for local development only.
+
+    Reuse the publication record format, but never write the release manifest,
+    installed user Catalog, acceptance receipt or Cloudflare objects here.
+    Object keys are prospective beta keys, not proof of remote availability.
+    """
+    from pipeline.payloads import MANIFEST, write_json
+    installer_products = _json(_checked_file(builds, MANIFEST))
+    products = _native_products(repo, builds, installer_products, require_test=False)
+    catalog = _native_catalog(builds, installer_products)
+    approved = _browser_products(repo, builds)
+    catalog['browser'] = _json(approved['catalog.json'])['packs']
+    records = []
+    for relative, source in sorted(products.items()):
+        digest = _digest(source)
+        records.append({'path': relative, 'bytes': source.stat().st_size,
+                        'sha256': digest,
+                        'key': f'CinterForgePlugins/Distribution/beta/Native/Objects/{digest}/{relative}'})
+    manifest = {'schema': 'cinterforge.plugins.distribution.v2', 'channel': 'beta',
+                'family': 'Native', 'files': records, 'catalog': catalog,
+                'local_development': True}
+    _distribution_records(manifest, 'beta', 'Native')
+    write_json(destination, manifest)
+    print(f'[Plugins Stage] local development catalog: {destination}', flush=True)
+    return manifest
 
 
 def publish(repo: Path, builds: Path, *, channel: str, scope: str) -> dict:

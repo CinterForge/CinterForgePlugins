@@ -72,6 +72,82 @@ def _file_record(builds: Path, relative: str, source: Path) -> dict:
     return {'path': relative, 'bytes': source.stat().st_size, 'sha256': digest(source)}
 
 
+
+def template_payload_reference(repo: Path, builds: Path, template: str, *, cache=None) -> dict | None:
+    """Describe only the model/database bytes that are acquired outside a Card.
+
+    Reuse the existing provider inventory and acquisition receipts. No download,
+    second Card format, machine-local paths, or new distribution product.
+    """
+    if template.startswith('INSTALL-Mod-'):
+        models = model_pipeline.entries()
+        suffix = normalized(template.removeprefix('INSTALL-Mod-'))
+        matches = [item for item in models if normalized(item['ID']) in suffix]
+        if len(matches) != 1:
+            raise RuntimeError(f'Expected one model for {template}, found {len(matches)}')
+        item = matches[0]
+        identity = item['ID']
+        key = ('model', identity)
+        if cache is not None and key in cache:
+            return cache[key]
+        files = model_pipeline.catalog_model_files(builds, item)
+        receipt = json.loads(files['cinterforge-model.json'].read_text(encoding='utf-8'))
+        records = [_file_record(builds, f'Models/{identity}/{name}', path)
+                   for name, path in sorted(files.items()) if name != 'cinterforge-model.json']
+        if item['Download Mode'] == 'repository':
+            repository = item['HuggingFace Repo']
+            if item['Precision']:
+                repo_id, separator, revision = str(receipt.get('source', '')).rpartition('@')
+                if not separator:
+                    raise RuntimeError(f'Missing acquired repository revision for {identity}')
+            else:
+                repo_id, revision = receipt.get('repo_id'), receipt.get('sha')
+            if repo_id != repository or not re.fullmatch(r'[0-9a-fA-F]{40}', str(revision)):
+                raise RuntimeError(f'Model acquisition receipt lacks the exact upstream revision: {identity}')
+            source = {'kind': 'huggingface', 'repository': repository, 'revision': revision}
+        else:
+            url = item['Original Download URL']
+            if receipt.get('source') != url:
+                raise RuntimeError(f'Model acquisition source mismatch: {identity}')
+            source = {'kind': 'https', 'url': url}
+        built_in = item['BuiltIn Owner'] == 'Cinter'
+        reference = {'payload_kind': 'model', 'id': identity,
+                     'acquisition': 'built_in' if built_in else 'direct',
+                     'owner': 'cinter' if item['Precision'] else 'forge-ai-control',
+                     'source': source, 'files': records, 'license': item['License'],
+                     'precision': item['Precision'],
+                     'install_root': f'Models/{"BuiltIn" if built_in else "Downloaded"}/{identity}'}
+        if not built_in:
+            reference['installer'] = {'kind': 'model', 'id': identity}
+    elif template.startswith('INSTALL-DB-'):
+        identity = normalized(template.removeprefix('INSTALL-DB-'))
+        providers = converter_sources(repo)
+        if identity not in providers:
+            raise RuntimeError(f'Unknown database installer: {template}')
+        key = ('database', identity)
+        if cache is not None and key in cache:
+            return cache[key]
+        relative = 'Databases/' + providers[identity]
+        record = _file_record(builds, relative, builds / relative)
+        reference = {'payload_kind': 'database', 'id': identity,
+                     'acquisition': 'prepared', 'installer': {'kind': 'database', 'id': identity},
+                     'source': {'kind': 'plugins-distribution', 'family': 'Native',
+                                'object': f'Objects/{record["sha256"]}/{relative}'},
+                     'files': [record]}
+    else:
+        return None
+    if cache is not None:
+        cache[key] = reference
+    return reference
+
+
+def template_reference_member(template: str, reference: dict) -> str:
+    """The replacement descriptor occupies the former payload's logical location."""
+    if reference['payload_kind'] == 'database':
+        return reference['files'][0]['path'] + '.reference.json'
+    return f'Models/{reference["id"]}.reference.json'
+
+
 def _listing(template: str, title: str, section: str, kind: str, **fields) -> dict:
     identity = 'PACK-' + template
     return {'content_id': identity, 'artifact_name': identity, 'template_id': template,
@@ -147,7 +223,7 @@ def inventory(repo: Path, builds: Path) -> dict:
     # All model products are published, even those without individual artwork.
     # Preserve a separate inventory for Forge consumers of these models.
     for row in listings:
-        face = builds / 'Templates/Installers' / (row['template_id'] + '.jpg')
+        face = builds / 'Templates/Output' / (row['template_id'] + '.jpg')
         if not face.is_file():
             raise RuntimeError(f'Missing generated installer Card: {face}')
         with face.open('rb') as stream:
@@ -173,11 +249,11 @@ def write_json(path: Path, value: dict) -> None:
 
 def stage(repo: Path, builds: Path) -> dict:
     result = inventory(repo, builds)
-    # Copy verified lightweight faces into the established PackMasters output.
+    # Copy complete reference/enablement Cards into the established PackMasters output.
     # Build prunes stale generated Pack masters before this Stage runs.
     distribution = json.loads((builds / 'Packs/Manifest/pack_dlc_manifest.json').read_text())
     for row in [*result['installers'], *distribution.get('unavailable_packs', [])]:
-        face = builds / 'Templates/Installers' / (row['template_id'] + '.jpg')
+        face = builds / 'Templates/Output' / (row['template_id'] + '.jpg')
         target = builds / 'Intermediates/Packs/PackMasters' / (row['content_id'] + '.jpg')
         target.parent.mkdir(parents=True, exist_ok=True)
         if not target.is_file() or digest(target) != digest(face):

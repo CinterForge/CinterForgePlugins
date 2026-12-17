@@ -108,17 +108,18 @@ def card_runtime(builds: Path) -> tuple[Path, str]:
     stage = builds / 'Applications/CinterForgeServer/Staged/0.1.0/Environments' / target / arch
     archive = stage / 'RuntimeEnv.zip'
     receipt_path = stage / 'RuntimeEnv.test.json'
-    if not archive.is_file() or not receipt_path.is_file():
+    local_dev = os.environ.get('CINTERFORGE_LOCAL_DEV') == '1' and target == 'mac'
+    if not archive.is_file() or (not local_dev and not receipt_path.is_file()):
         raise RuntimeError(f'Card Build requires the tested Server RuntimeEnv: {archive} '
                            f'and {receipt_path}; run Server ./Cinter all {target}')
-    receipt = json.loads(receipt_path.read_text(encoding='utf-8'))
+    receipt = json.loads(receipt_path.read_text(encoding='utf-8')) if not local_dev else {}
     with archive.open('rb') as stream:
         digest = hashlib.file_digest(stream, 'sha256').hexdigest()
     expected = {'schema': 'cinterforge.python-environment.test.v1', 'version': '0.1.0',
                 'profile': 'RuntimeEnv', 'platform': target, 'arch': arch,
                 'archive_sha256': digest, 'bytes': archive.stat().st_size, 'result': 'pass'}
-    if any(receipt.get(key) != value for key, value in expected.items()) or \
-            'bundled Cairo SVG' not in receipt.get('passed_probes', []):
+    if not local_dev and (any(receipt.get(key) != value for key, value in expected.items()) or
+            'bundled Cairo SVG' not in receipt.get('passed_probes', [])):
         raise RuntimeError(f'Server RuntimeEnv Cairo Test receipt does not match archive: {receipt_path}')
     with zipfile.ZipFile(archive) as bundle:
         manifest = json.loads(bundle.read('manifest.json'))
@@ -130,6 +131,15 @@ def card_runtime(builds: Path) -> tuple[Path, str]:
                 or entrypoint not in manifest['files']
                 or (target != 'win' and manifest.get('entrypoint') != entrypoint)):
             raise RuntimeError(f'Unexpected Server RuntimeEnv manifest: {archive}')
+        if local_dev:
+            files = manifest['files']
+            if len(bundle.namelist()) != len(set(bundle.namelist())) or set(bundle.namelist()) != set(files) | {'manifest.json'}:
+                raise RuntimeError(f'Invalid local RuntimeEnv inventory: {archive}')
+            for name, record in files.items():
+                with bundle.open(name) as stream:
+                    if (bundle.getinfo(name).file_size != record['size'] or
+                            hashlib.file_digest(stream, 'sha256').hexdigest() != record['sha256']):
+                        raise RuntimeError(f'Local RuntimeEnv member mismatch: {name}')
     return archive, entrypoint
 
 
@@ -201,7 +211,7 @@ def _runtime_session(builds: Path):
     scratch_root.mkdir(parents=True, exist_ok=True)
     scratch = Path(tempfile.mkdtemp(prefix='runtime-producer-', dir=scratch_root))
     try:
-        print(f'[Plugins] Using tested {archive}', flush=True)
+        print(f'[Plugins] Using local staged {archive}' if os.environ.get('CINTERFORGE_LOCAL_DEV') == '1' else f'[Plugins] Using tested {archive}', flush=True)
         _extract_runtime(archive, scratch)
         yield scratch / entrypoint, _runtime_environment(scratch)
     finally:

@@ -250,10 +250,10 @@ class PluginsLifecycleTests(unittest.TestCase):
             forge = manifest['catalog']['forge_models']
             self.assertEqual(set(forge), {key for key in result['models'] if not key.startswith('pleias-')})
             self.assertIn('mitsua-diffusion-one', forge)
-            self.assertEqual(len(direct), sum(row['payload_kind'] == 'model' and not row['model_id'].startswith('pleias-') for row in result['installers']))
+            self.assertEqual(len(direct), sum(row['payload_kind'] == 'model' and row['model_id'] != 'pleias-rag-1b-q4_k_m' for row in result['installers']))
             self.assertTrue(all(row['owner'] == 'cinter' and row['built_in']
                                 for row in manifest['catalog']['installers']
-                                if row.get('model_id', '').startswith('pleias-')))
+                                if row.get('model_id', '') == 'pleias-rag-1b-q4_k_m'))
             self.assertTrue(all(not row['payload_files'] and row['install_size_bytes'] > 0 for row in direct))
             self.assertIn({'kind': 'database', 'id': 'mixamo'}, [row['installer'] for row in manifest['catalog']['installers'] if row.get('acquisition') == 'prepared'])
             self.assertFalse(any('/Models/' in key or key.endswith(('.fbx', '.glb')) for key in objects))
@@ -320,6 +320,25 @@ class PluginsLifecycleTests(unittest.TestCase):
                                                 '--builds', str(self.builds)]), 0)
                 run.assert_called_once_with(self.repo, self.builds, channel='beta', scope='all')
 
+    def test_local_catalog_requires_no_release_test_or_transport(self):
+        from pipeline import publish, payloads
+        self.faq('CONV-CINTER', 'public', 'approved')
+        self.run_all()
+        self.native_publish_fixture()
+        (self.builds / 'Intermediates/UpdateAssets/asset_verification_report.json').unlink()
+        installer = self.builds / payloads.MANIFEST
+        installer.parent.mkdir(parents=True, exist_ok=True)
+        installer.write_text(json.dumps({'files': [], 'installers': [], 'models': {},
+                                        'databases': {}, 'models_without_artwork': []}))
+        destination = self.builds / 'Intermediates/Dev/plugins_local.json'
+        with mock.patch.object(publish, '_transport', side_effect=AssertionError('network')):
+            manifest = publish.local_catalog(self.repo, self.builds, destination)
+        self.assertTrue(manifest['local_development'])
+        self.assertEqual(json.loads(destination.read_text()), manifest)
+        self.assertEqual({row['path'] for row in manifest['files']}, {
+            'Packs/PACK-Test.jpg', 'Catalog/Packs/PACK-Test.jpg',
+            'Catalog/Templates/Test.jpg', 'Templates/Test.jpg'})
+
     def test_publish_existing_native_and_browser_products_only(self):
         from pipeline import publish
         self.faq('CONV-CINTER', 'public', 'approved')
@@ -353,9 +372,9 @@ class PluginsLifecycleTests(unittest.TestCase):
                          self.builds / 'Packs/Staged/PACK-Test.jpg'):
                 path.write_bytes(b'\xff\xd8\xffchanged')
             changed = publish.publish(self.repo, self.builds, channel='beta', scope='all')
-            self.assertEqual(changed['uploaded_objects'], 1)
-            self.assertEqual(r2._put_file.call_count, 2)
-            self.assertEqual(r2._get_file.call_count, 1)
+            self.assertEqual(changed['uploaded_objects'], 2)
+            self.assertEqual(r2._put_file.call_count, 3)
+            self.assertEqual(r2._get_file.call_count, 2)
             self.assertTrue(r2._put_file.call_args.args[1].endswith('Native/manifest.json'))
         self.assertEqual(list((self.builds / 'Intermediates/Plugins/Publish').iterdir()), [])
 
@@ -463,11 +482,11 @@ class PluginsLifecycleTests(unittest.TestCase):
             self.assertEqual(lifecycle.main(['setup', 'all', 'beta', '--repo-root', str(self.repo),
                                              '--builds', str(recipient)]), 0)
             self.assertEqual((recipient / 'Packs/Staged/PACK-Test.jpg').read_bytes(), b'\xff\xd8\xffpayload')
-            self.assertEqual((recipient / 'Intermediates/Packs/PackMasters/PACK-Test.jpg').read_bytes(), b'\xff\xd8\xffface')
+            self.assertEqual((recipient / 'Intermediates/Packs/PackMasters/PACK-Test.jpg').read_bytes(), b'\xff\xd8\xffpayload')
             self.assertEqual((recipient / 'Templates/Output/Test.jpg').read_bytes(), b'\xff\xd8\xfftemplate')
             self.assertFalse((recipient / 'Packs/Plugins').exists())
-            self.assertEqual((self.native / 'Catalog/Templates/Test.jpg').read_bytes(), b'\xff\xd8\xfftemplate-face')
-            self.assertEqual((self.native / 'Catalog/Packs/PACK-Test.jpg').read_bytes(), b'\xff\xd8\xffface')
+            self.assertEqual((self.native / 'Catalog/Templates/Test.jpg').read_bytes(), b'\xff\xd8\xfftemplate')
+            self.assertEqual((self.native / 'Catalog/Packs/PACK-Test.jpg').read_bytes(), b'\xff\xd8\xffpayload')
             self.assertFalse((self.native / 'PlugIns').exists())
             self.assertFalse((recipient / 'Packs/Built').exists())
             for name in ('pack_dlc_manifest.json', 'plugins_distribution.json'):
@@ -485,8 +504,8 @@ class PluginsLifecycleTests(unittest.TestCase):
             terminal = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(terminal)
             terminal.stage_card_catalog(recipient, self.root / 'TerminalStage')
-            self.assertEqual((self.root / 'TerminalStage/Packs/PACK-Test.jpg').read_bytes(), b'\xff\xd8\xffface')
-            self.assertEqual((self.root / 'TerminalStage/Templates/Test.jpg').read_bytes(), b'\xff\xd8\xfftemplate-face')
+            self.assertEqual((self.root / 'TerminalStage/Packs/PACK-Test.jpg').read_bytes(), b'\xff\xd8\xffpayload')
+            self.assertEqual((self.root / 'TerminalStage/Templates/Test.jpg').read_bytes(), b'\xff\xd8\xfftemplate')
             r2._get_file.reset_mock()
             self.assertEqual(publish.install(self.repo, recipient, channel='beta', scope='all')['downloaded_objects'], 0)
             r2._get_file.assert_not_called()

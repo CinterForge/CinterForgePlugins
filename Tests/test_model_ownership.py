@@ -83,6 +83,13 @@ class CinterModelCatalogTest(unittest.TestCase):
                 folder = root / "Templates" / name
                 folder.mkdir(parents=True)
                 (folder / "LAGOMORPH-Retired.jpg").write_bytes(b"obsolete")
+            item = next(row for row in model_pipeline.entries() if row["BuiltIn Owner"] == "Cinter")
+            model_root = root / "Packs/Built/Catalog/pleias-rag-1b/q4_k_m"
+            model_root.mkdir(parents=True)
+            model = model_root / item["File Name"]
+            model.write_bytes(b"GGUF fixture")
+            (model_root / "cinterforge-model.json").write_text(json.dumps({
+                "filename": model.name, "precision": "q4_k_m", "size": model.stat().st_size}))
             with patch.object(producer, "builds_root", return_value=root):
                 generated = producer.generate_template_cards(WORKSPACE)
                 self.assertEqual(len(generated), 1)
@@ -100,7 +107,7 @@ class CinterModelCatalogTest(unittest.TestCase):
 
         # Small native v3 payload fixtures exercise the real offset, manifest,
         # block-size and SHA-256 reader without downloading inference weights.
-        def write_card(path, assets):
+        def write_card(path, assets, metadata=None):
             from PIL import Image
             path.parent.mkdir(parents=True, exist_ok=True)
             Image.new("RGB", (8, 8), "white").save(path)
@@ -109,7 +116,12 @@ class CinterModelCatalogTest(unittest.TestCase):
                        for index, (record, _) in enumerate(assets)]
             manifest = json.dumps({"format": "cinterforge.payload.assets",
                                    "assets": records}).encode()
-            blocks = [b"{}", manifest] + [data for _, data in assets]
+            if metadata is None:
+                metadata = {"uci": "fixture-uci", "template_id": path.stem,
+                            "templatePlugin": {"kind": "template"},
+                            "pluginType": "template", "cardType": "CONV",
+                            "workspaceRoles": ["Cinter"]}
+            blocks = [json.dumps(metadata).encode(), manifest] + [data for _, data in assets]
             table_size = (len(blocks) + 1) * 8
             offsets = [28 + table_size]
             for data in blocks:
@@ -136,7 +148,12 @@ class CinterModelCatalogTest(unittest.TestCase):
             svg.parent.mkdir(parents=True)
             svg.write_text('<svg xmlns="http://www.w3.org/2000/svg"/>')
             cinter = root / "Templates/Output/CONV-CINTER.jpg"
-            write_card(cinter, [({"path": svg.name, "type": "file"}, svg.read_bytes())])
+            template_assets = [({"path": svg.name, "type": "file"}, svg.read_bytes()),
+                               ({"path": "cinterui.json", "type": "metadata"},
+                                json.dumps({"source_files": [svg.name]}).encode()),
+                               ({"path": "card/thumb_sm.jpg", "type": "card_thumbnail", "mime": "image/jpeg"}, b"\xff\xd8\xffthumbnail"),
+                               ({"path": f"Models/{model.name}", "role": "model-weights"}, weights)]
+            write_card(cinter, template_assets)
             reports = root / "Templates/Manifest"
             reports.mkdir()
             (reports / "template_generation_report.json").write_text(json.dumps({"templates": [
@@ -155,13 +172,21 @@ class CinterModelCatalogTest(unittest.TestCase):
             write_card(staged, geometry)
             result = verify(root, full_build=True)
             self.assertTrue(result["ok"], result["errors"])
-            self.assertEqual(result["inspections"]["model_ownership"]["embedded_model_assets"], [])
-            write_card(cinter, [({"path": svg.name, "type": "file"}, svg.read_bytes()),
-                                ({"path": f"Models/{model.name}", "role": "model-weights"}, weights)])
+            self.assertEqual(len(result["inspections"]["model_ownership"]["embedded_model_assets"]), 1)
+            write_card(cinter, template_assets[:-1])
             result = verify(root, full_build=True)
             self.assertFalse(result["ok"])
-            self.assertTrue(any("Unexpected embedded model" in error for error in result["errors"]))
-            write_card(cinter, [({"path": svg.name, "type": "file"}, svg.read_bytes())])
+            self.assertTrue(any("must contain its prepared Pleias Q4 model" in error for error in result["errors"]))
+            write_card(cinter, template_assets + [
+                ({"path": "payload.json", "type": "metadata"}, b"not JSON")])
+            result = verify(root, full_build=True)
+            self.assertFalse(result["ok"])
+            self.assertTrue(any("invalid declared JSON asset" in error for error in result["errors"]))
+            write_card(cinter, template_assets, metadata={})
+            result = verify(root, full_build=True)
+            self.assertFalse(result["ok"])
+            self.assertTrue(any("missing or inconsistent template identity" in error for error in result["errors"]))
+            write_card(cinter, template_assets)
 
             # A genuine unexpected weight file is still rejected, even if
             # it is located inside a Story's playable content.
@@ -177,6 +202,34 @@ class CinterModelCatalogTest(unittest.TestCase):
                     self.assertTrue(any(expected in error for error in result["errors"]), result["errors"])
             write_card(built, geometry)
             self.assertTrue(verify(root, full_build=True)["ok"])
+
+    def test_typed_reference_preserves_provider_and_exact_payload_identity(self):
+        from pipeline.payloads import template_payload_reference, template_reference_member, converter_sources
+        import hashlib
+        with tempfile.TemporaryDirectory() as tmp:
+            builds = Path(tmp)
+            item = next(row for row in model_pipeline.entries() if row["ID"] == "realesrgan-x4plus")
+            folder = model_pipeline.catalog_model_folder(builds, item)
+            folder.mkdir(parents=True)
+            data = b"model test fixture"
+            (folder / item["File Name"]).write_bytes(data)
+            (folder / "cinterforge-model.json").write_text(json.dumps({
+                "source": item["Original Download URL"], "sizes": {item["File Name"]: len(data)}}))
+            model = template_payload_reference(PLUGIN_ROOT, builds, "INSTALL-Mod-amd-realesrgan-x4plus")
+            self.assertEqual(model["source"], {"kind": "https", "url": item["Original Download URL"]})
+            self.assertEqual(model["files"][0]["sha256"], hashlib.sha256(data).hexdigest())
+            self.assertEqual(model["installer"], {"kind": "model", "id": item["ID"]})
+            self.assertTrue(template_reference_member("unused", model).endswith(".reference.json"))
+            relative = "Databases/" + converter_sources(PLUGIN_ROOT)["mixamo"]
+            database = builds / relative
+            database.parent.mkdir(parents=True)
+            database.write_bytes(b"prepared database fixture")
+            reference = template_payload_reference(PLUGIN_ROOT, builds, "INSTALL-DB-Mixamo")
+            self.assertEqual(reference["files"][0]["path"], relative)
+            self.assertEqual(reference["source"]["object"],
+                             "Objects/" + hashlib.sha256(database.read_bytes()).hexdigest() + "/" + relative)
+            self.assertIsNone(template_payload_reference(PLUGIN_ROOT, builds, "CONV-CINTER"))
+            self.assertIsNone(template_payload_reference(PLUGIN_ROOT, builds, "EXPERIENCE-IF-Story"))
 
     def test_model_selection_owner_and_setup_commands(self):
         selector = model_pipeline.model_installer()

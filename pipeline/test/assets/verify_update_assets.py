@@ -229,6 +229,12 @@ def verify_template_selection(builds_root: Path, templates: list, *, full_build:
 
 
 def verify(builds_root: Path, *, full_build: bool = False) -> dict:
+    plugins_root = Path(__file__).resolve().parents[3]
+    if str(plugins_root) not in sys.path:
+        sys.path.insert(0, str(plugins_root))
+    from pipeline.payloads import template_payload_reference, template_reference_member, converter_sources
+
+    reference_cache = {}
     errors = []
     warnings = []
     templates = []
@@ -263,8 +269,10 @@ def verify(builds_root: Path, *, full_build: bool = False) -> dict:
                 errors.append(f"Template {name}: unexpected generation status {item.get('status')}")
             if not output.is_file() or output.stat().st_size == 0:
                 errors.append(f"Template {name}: missing or empty output: {output}")
-            elif output.open("rb").read(3) != b"\xff\xd8\xff":
-                errors.append(f"Template {name}: output is not JPEG: {output}")
+            else:
+                with output.open("rb") as stream:
+                    if stream.read(3) != b"\xff\xd8\xff":
+                        errors.append(f"Template {name}: output is not JPEG: {output}")
     if isinstance(validation, dict):
         if validation.get("status") != "valid" or validation.get("missing_outputs"):
             errors.append("Canonical SVG validation did not pass")
@@ -496,7 +504,7 @@ def verify(builds_root: Path, *, full_build: bool = False) -> dict:
     # This checks real payload contents rather than trusting manifest filenames.
     for card in inspections["cards"]:
         relative_path = Path(card["path"])
-        if relative_path.parent != Path("Templates/Output"):
+        if relative_path.parent not in (Path("Templates/Output"), Path("Templates/Installers")):
             continue
         matches = [p for p in _authored_svg_paths(svg_root) if p.stem == relative_path.stem]
         if len(matches) != 1:
@@ -504,9 +512,55 @@ def verify(builds_root: Path, *, full_build: bool = False) -> dict:
             # template validation report.
             continue
         expected_svg = matches[0]
-        if len(card.get("embedded_assets", [])) != 1:
-            errors.append(f"Card {card['path']}: canonical template must contain only its SVG")
-        embedded = [asset for asset in card.get("embedded_assets", [])
+        # Preserve every ordinary native Card asset, including binary
+        # thumbnails, scripts, artwork and experience content. Only declared
+        # JSON blocks are decoded as JSON, not the whole asset inventory.
+        assets = card.get("embedded_assets", [])
+        offsets = card.get("payload_offsets", [])
+        try:
+            def read_json_block(stream, block):
+                if not isinstance(block, int) or not 0 <= block < len(offsets) - 1:
+                    raise ValueError(f"invalid JSON block {block}")
+                size = offsets[block + 1] - offsets[block]
+                stream.seek(card["offset_declared"] + offsets[block])
+                return json.loads(stream.read(size).decode("utf-8"))
+
+            with (builds_root / relative_path).open("rb") as stream:
+                metadata = read_json_block(stream, 0)
+                if (not isinstance(metadata, dict)
+                        or metadata.get("template_id") != expected_svg.stem
+                        or not isinstance(metadata.get("uci"), str) or not metadata["uci"].strip()
+                        or not isinstance(metadata.get("templatePlugin"), dict)
+                        or not metadata["templatePlugin"]
+                        or any(key not in metadata for key in ("pluginType", "cardType", "workspaceRoles"))):
+                    raise ValueError("missing or inconsistent template identity and plugin metadata")
+                for asset in assets:
+                    if (asset.get("mime") == "application/json"
+                            or asset.get("type") in ("json", "json_blob", "properties_json", "metadata")
+                            or str(asset.get("path") or "").lower().endswith(".json")):
+                        try:
+                            read_json_block(stream, asset.get("block"))
+                        except (UnicodeError, ValueError) as exc:
+                            raise ValueError(f"invalid declared JSON asset {asset.get('path')}: {exc}") from exc
+                expected = template_payload_reference(plugins_root, builds_root, expected_svg.stem,
+                                                      cache=reference_cache)
+                if expected is not None:
+                    member = template_reference_member(expected_svg.stem, expected)
+                    matches = [asset for asset in assets if asset.get("path") == member]
+                    if metadata.get("payload_reference") != expected:
+                        raise ValueError(f"missing or stale model/database payload reference: {member}")
+                    if relative_path.parent == Path("Templates/Output") and (
+                            len(matches) != 1 or read_json_block(stream, matches[0].get("block")) != expected):
+                        raise ValueError(f"missing or stale embedded payload reference: {member}")
+        except (OSError, ValueError, KeyError, RuntimeError) as exc:
+            errors.append(f"Card {card['path']}: {exc}")
+        if relative_path.parent == Path("Templates/Installers"):
+            output = builds_root / "Templates/Output" / relative_path.name
+            with output.open("rb") as left, (builds_root / relative_path).open("rb") as right:
+                if hashlib.file_digest(left, "sha256").hexdigest() != hashlib.file_digest(right, "sha256").hexdigest():
+                    errors.append(f"Card {card['path']}: catalog alias differs from complete Output Card")
+            continue
+        embedded = [asset for asset in assets
                     if asset.get("path") == expected_svg.name]
         check = {"card": card["path"], "expected_svg": expected_svg.name,
                  "svg_match": False, "asset_count": len(card.get("embedded_assets", []))}
@@ -541,7 +595,6 @@ def verify(builds_root: Path, *, full_build: bool = False) -> dict:
     model_extensions = (
         ".gguf", ".safetensors", ".onnx", ".ort", ".ckpt",
         ".pt", ".pth", ".pb", ".tflite", ".mlmodel", ".mlpackage",
-        ".bin",
     )
     presentation_extensions = (
         ".svg", ".jpg", ".jpeg", ".png", ".webp", ".gif",
@@ -561,7 +614,8 @@ def verify(builds_root: Path, *, full_build: bool = False) -> dict:
         suffix = Path(path).suffix
         if suffix in presentation_extensions:
             return False
-        if suffix in model_extensions or asset_type in weight_roles or role in weight_roles:
+        if (suffix in model_extensions or asset_type in weight_roles or role in weight_roles
+                or (suffix == ".bin" and path.startswith("models/"))):
             return True
         if suffix in geometry_extensions:
             return False
@@ -577,12 +631,49 @@ def verify(builds_root: Path, *, full_build: bool = False) -> dict:
 
     embedded_model_assets = []
     for card in inspections["cards"]:
+        if Path(card["path"]).parent == Path("Templates/Installers"):
+            continue  # Verified byte-identical alias above, not a second payload.
         for asset in card.get("embedded_assets", []):
             if is_model_asset(asset):
                 embedded_model_assets.append({"card": card["path"], "asset": asset})
 
+    from pipeline.build.models import model_pipeline
+    builtin = next(row for row in model_pipeline.entries() if row["BuiltIn Owner"] == "Cinter")
+    builtin_path = "Models/" + builtin["File Name"]
+    builtin_cards = [entry for entry in embedded_model_assets
+                     if entry["card"] == "Templates/Output/CONV-CINTER.jpg"
+                     and entry["asset"].get("path") == builtin_path]
+    if any(card["path"] == "Templates/Output/CONV-CINTER.jpg" for card in inspections["cards"]):
+        if len(builtin_cards) != 1:
+            errors.append("CONV-CINTER must contain its prepared Pleias Q4 model")
+        else:
+            try:
+                source = model_pipeline.catalog_model_files(builds_root, builtin)[builtin["File Name"]]
+                card = next(card for card in inspections["cards"] if card["path"] == builtin_cards[0]["card"])
+                block = builtin_cards[0]["asset"]["block"]
+                offsets = card["payload_offsets"]
+                remaining = offsets[block + 1] - offsets[block]
+                if remaining != source.stat().st_size:
+                    raise ValueError("embedded Pleias Q4 size differs from prepared model")
+                checksum = hashlib.sha256()
+                with (builds_root / card["path"]).open("rb") as stream:
+                    stream.seek(card["offset_declared"] + offsets[block])
+                    while remaining:
+                        data = stream.read(min(remaining, 4 * 1024 * 1024))
+                        if not data:
+                            raise ValueError("truncated embedded Pleias Q4")
+                        checksum.update(data)
+                        remaining -= len(data)
+                with source.open("rb") as stream:
+                    expected = hashlib.file_digest(stream, "sha256").hexdigest()
+                if checksum.hexdigest() != expected:
+                    raise ValueError("embedded Pleias Q4 checksum differs from prepared model")
+            except (OSError, ValueError, RuntimeError, KeyError) as exc:
+                errors.append(f"CONV-CINTER: {exc}")
     forbidden = []
     for entry in embedded_model_assets:
+        if entry in builtin_cards:
+            continue
         asset = entry["asset"]
         identity = " ".join(str(asset.get(key) or "") for key in ("path", "type", "role")).lower()
         if any(name in identity for name in ("mitsua", "realesrgan", "depth-anything", "rembg")):
@@ -601,16 +692,28 @@ def verify(builds_root: Path, *, full_build: bool = False) -> dict:
                 f"block={asset.get('block')!r} "
                 f"bytes={asset.get('block_bytes')!r}"
             )
-    # AI inference weights are independent native model assets, never Card
-    # payload members. Geometry and other authored experience assets remain valid.
+    # Only the designated built-in Cinter model may be embedded.
     for entry in embedded_model_assets:
-        if entry not in forbidden:
+        if entry not in forbidden and entry not in builtin_cards:
             errors.append(f"Unexpected embedded model: card={entry['card']} asset={entry['asset'].get('path')!r}")
+
+    database_names = {Path(name).name.casefold() for name in converter_sources(plugins_root).values()}
+    embedded_database_assets = []
+    for card in inspections["cards"]:
+        for asset in card.get("embedded_assets", []):
+            path = Path(str(asset.get("path") or ""))
+            roles = {str(asset.get(key) or "").casefold() for key in ("type", "role")}
+            if path.suffix.casefold() == ".json":
+                continue
+            if path.name.casefold() in database_names or roles & {"database", "database-payload", "provider-index"}:
+                embedded_database_assets.append({"card": card["path"], "asset": asset})
+                errors.append(f"Unexpected embedded database: card={card['path']} asset={asset.get('path')!r}")
 
     inspections["model_ownership"] = {
         "model_named_cards": found,
         "embedded_model_assets": embedded_model_assets,
-        "forbidden_embedded_model_assets": embedded_model_assets,
+        "forbidden_embedded_model_assets": [entry for entry in embedded_model_assets if entry not in builtin_cards],
+        "embedded_database_assets": embedded_database_assets,
     }
     return {
         "schema": "cinterforge.update-assets-verification.v1",

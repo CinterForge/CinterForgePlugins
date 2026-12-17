@@ -399,11 +399,24 @@ def main(argv: list[str] | None = None) -> int:
                         help='Full owning producer graph, or browser-only FAQ validation and review')
     parser.add_argument('--rag-topics', nargs='+', default=[],
                         help='Setup: select RAG topic(s) for incremental owner-controlled preparation')
+    parser.add_argument('--local-catalog', type=Path, help='Stage-only local development manifest; no publication')
     parser.add_argument('--dry-run', action='store_true',
                         help='Plan model lifecycle without network access or source mutation')
     args = parser.parse_args(argv)
     repo = args.repo_root.resolve()
     builds = (args.builds or repo.parent / 'Builds').resolve()
+    if args.local_catalog is not None:
+        if (args.phase, args.product, args.scope) != ('stage', 'plugins', 'all') or args.channel or args.dry_run:
+            parser.error('--local-catalog requires stage plugins')
+        destination = args.local_catalog.resolve()
+        allowed = builds / 'Intermediates/CinterForgeTerminal/Dev'
+        if not destination.is_relative_to(allowed) or destination.name != 'plugins_local.json':
+            parser.error('Local catalog must be under the Terminal development intermediates')
+        result = stage(repo, builds, scope=args.scope)
+        from pipeline.publish import local_catalog
+        local_catalog(repo, builds, destination)
+        print(f'[Plugins stage] {json.dumps(result, sort_keys=True)}', flush=True)
+        return 0
     if args.product == 'UCReg':
         if args.channel or args.dry_run or args.rag_topics or args.scope != 'all':
             parser.error('UCReg has an independent live lifecycle without distribution channels')
