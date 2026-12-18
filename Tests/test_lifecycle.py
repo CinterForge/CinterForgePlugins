@@ -806,6 +806,41 @@ class OwnerCutoverTest(unittest.TestCase):
         self.assertNotIn('prepare-builtins', tasks[-1]['command'])
         self.assertTrue((PLUGIN_ROOT / 'pipeline/setup/dataSources/data_sources.csv').is_file())
 
+    def test_setup_routes_document_producers_to_verified_cinterenv(self):
+        production = load_production()
+        with tempfile.TemporaryDirectory() as tmp:
+            builds = Path(tmp)
+            archive = builds / 'CinterEnv.zip'
+            tasks = production.plan('setup', builds)
+            self.assertEqual([t['runtime'] for t in tasks],
+                             ['host'] + ['Server CinterEnv'] * 5 + ['host'])
+            with mock.patch.object(production.subprocess, 'run', return_value=mock.Mock(returncode=0)) as host, \
+                 mock.patch.object(production, 'card_runtime', return_value=(archive, 'python/bin/cinter-python')) as select, \
+                 mock.patch.object(production, '_extract_runtime') as extract, \
+                 mock.patch.object(production, '_run_setup_task', return_value=0) as run:
+                self.assertTrue(production.execute('setup', builds)['ok'])
+                select.assert_called_once_with(builds, 'CinterEnv')
+                self.assertEqual(extract.call_count, 1)
+                self.assertEqual(host.call_count, 2)
+                self.assertEqual([call.args[1].name for call in run.call_args_list],
+                    ['external_assistant_sources.py', 'external_template_sources.py', 'run_acquisition.py',
+                     'build_assistant_rags.py', 'build_all_rags.py'])
+                self.assertTrue(all(call.args[0] == run.call_args_list[0].args[0] for call in run.call_args_list))
+                self.assertFalse(extract.call_args.args[1].exists())
+
+    def test_setup_isolated_python_resolves_owner_and_nested_imports(self):
+        production = load_production()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'local_module.py').write_text('VALUE = 42\n')
+            script = root / 'producer.py'
+            script.write_text("import sys, subprocess, local_module\n"
+                              "from cf.io.CinterIO import cinterforgeBuildsRootPath\n"
+                              "assert local_module.VALUE == 42\n"
+                              "assert sys.argv[1:] == ['--probe']\n"
+                              "subprocess.run([sys.executable, '-B', '-c', 'import local_module; from cf.io import CinterIO; assert local_module.VALUE == 42'], check=True)\n")
+            self.assertEqual(production._run_setup_task((Path(sys.executable), production._runtime_environment(root)), script, ['--probe']), 0)
+
     def test_build_calls_canonical_asset_owner_once_without_nested_setup(self):
         production = load_production()
         tasks = production.plan('build', WORKSPACE / 'Builds')

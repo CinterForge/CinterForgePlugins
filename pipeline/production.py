@@ -91,55 +91,58 @@ def plan(phase: str, builds: Path, topics: tuple[str, ...] = ()) -> list[dict]:
         if name == 'topic-rags' and topics:
             argv.extend(['--topics', *topics])
         executable = 'bash' if source.suffix == '.sh' else sys.executable
-        runtime = 'Server RuntimeEnv' if name == 'card-and-pack-assets' or name.startswith('if-project-') else 'host'
+        runtime = ('Server CinterEnv' if name in {'assistant-source', 'template-source', 'acquisition', 'assistant-rags', 'topic-rags'}
+                   else 'Server RuntimeEnv' if name == 'card-and-pack-assets' or name.startswith('if-project-') else 'host')
         result.append({'name': name, 'source': relative, 'owner': 'CinterForgeConverter' if name.startswith('database-') else 'CinterForgePlugins',
                        'phase': phase, 'exists': source.is_file(), 'runtime': runtime,
                        'command': [executable, str(source), *argv]})
     return result
 
 
-def card_runtime(builds: Path) -> tuple[Path, str]:
-    """Select the already accepted native Server RuntimeEnv, not host Python."""
+def card_runtime(builds: Path, profile: str = "RuntimeEnv") -> tuple[Path, str]:
+    """Select the verified native Server environment, not host Python."""
+    if profile not in {"RuntimeEnv", "CinterEnv"}:
+        raise ValueError(f"Unsupported Server environment: {profile}")
     target = {'Darwin': 'mac', 'Linux': 'linux', 'Windows': 'win'}.get(platform.system())
     arch = {'aarch64': 'arm64', 'arm64': 'arm64', 'x86_64': 'x64',
             'amd64': 'x64'}.get(platform.machine().lower())
     if (target, arch) not in {('mac', 'arm64'), ('linux', 'x64'), ('win', 'x64')}:
         raise RuntimeError(f'Unsupported native Card build target: {target}/{arch}')
     stage = builds / 'Applications/CinterForgeServer/Staged/0.1.0/Environments' / target / arch
-    archive = stage / 'RuntimeEnv.zip'
-    receipt_path = stage / 'RuntimeEnv.test.json'
+    archive = stage / f'{profile}.zip'
+    receipt_path = stage / f'{profile}.test.json'
     local_dev = os.environ.get('CINTERFORGE_LOCAL_DEV') == '1' and target == 'mac'
     if not archive.is_file() or (not local_dev and not receipt_path.is_file()):
-        raise RuntimeError(f'Card Build requires the tested Server RuntimeEnv: {archive} '
+        raise RuntimeError(f'Plugins producer requires the tested Server {profile}: {archive} '
                            f'and {receipt_path}; run Server ./Cinter all {target}')
     receipt = json.loads(receipt_path.read_text(encoding='utf-8')) if not local_dev else {}
     with archive.open('rb') as stream:
         digest = hashlib.file_digest(stream, 'sha256').hexdigest()
     expected = {'schema': 'cinterforge.python-environment.test.v1', 'version': '0.1.0',
-                'profile': 'RuntimeEnv', 'platform': target, 'arch': arch,
+                'profile': profile, 'platform': target, 'arch': arch,
                 'archive_sha256': digest, 'bytes': archive.stat().st_size, 'result': 'pass'}
     if not local_dev and (any(receipt.get(key) != value for key, value in expected.items()) or
             'bundled Cairo SVG' not in receipt.get('passed_probes', [])):
-        raise RuntimeError(f'Server RuntimeEnv Cairo Test receipt does not match archive: {receipt_path}')
+        raise RuntimeError(f'Server {profile} Cairo Test receipt does not match archive: {receipt_path}')
     with zipfile.ZipFile(archive) as bundle:
         manifest = json.loads(bundle.read('manifest.json'))
         entrypoint = ('python/python.exe' if target == 'win' else 'python/bin/cinter-python')
         if (manifest.get('schema') != 'cinterforge.python-environment.candidate.v1'
-                or manifest.get('version') != '0.1.0' or manifest.get('profile') != 'RuntimeEnv'
+                or manifest.get('version') != '0.1.0' or manifest.get('profile') != profile
                 or manifest.get('inputs', {}).get('platform') != target
                 or manifest.get('inputs', {}).get('arch') != arch
                 or entrypoint not in manifest['files']
                 or (target != 'win' and manifest.get('entrypoint') != entrypoint)):
-            raise RuntimeError(f'Unexpected Server RuntimeEnv manifest: {archive}')
+            raise RuntimeError(f'Unexpected Server {profile} manifest: {archive}')
         if local_dev:
             files = manifest['files']
             if len(bundle.namelist()) != len(set(bundle.namelist())) or set(bundle.namelist()) != set(files) | {'manifest.json'}:
-                raise RuntimeError(f'Invalid local RuntimeEnv inventory: {archive}')
+                raise RuntimeError(f'Invalid local {profile} inventory: {archive}')
             for name, record in files.items():
                 with bundle.open(name) as stream:
                     if (bundle.getinfo(name).file_size != record['size'] or
                             hashlib.file_digest(stream, 'sha256').hexdigest() != record['sha256']):
-                        raise RuntimeError(f'Local RuntimeEnv member mismatch: {name}')
+                        raise RuntimeError(f'Local {profile} member mismatch: {name}')
     return archive, entrypoint
 
 
@@ -205,8 +208,8 @@ def _remove_runtime_scratch(scratch: Path) -> None:
 
 
 @contextmanager
-def _runtime_session(builds: Path):
-    archive, entrypoint = card_runtime(builds)
+def _runtime_session(builds: Path, profile: str = "RuntimeEnv"):
+    archive, entrypoint = card_runtime(builds) if profile == "RuntimeEnv" else card_runtime(builds, profile)
     scratch_root = builds / 'Intermediates/Plugins'
     scratch_root.mkdir(parents=True, exist_ok=True)
     scratch = Path(tempfile.mkdtemp(prefix='runtime-producer-', dir=scratch_root))
@@ -225,6 +228,27 @@ def _run_runtime_task(session, source: Path, arguments: list[str]) -> int:
     return subprocess.run(command, cwd=WORKSPACE, env=environment, check=False).returncode
 
 
+def _run_setup_task(session, source: Path, arguments: list[str]) -> int:
+    """Run acquisition/RAG with the full environment and explicit source imports.
+
+    Isolated Python ignores PYTHONPATH and omits the script directory. Supply
+    the owner paths explicitly; nested producer scripts inherit those paths.
+    """
+    interpreter, environment = session
+    shared = [str(source.parent), str(REPO), str(REPO / 'pipeline'),
+              str(REPO / 'pipeline/build'), str(WORKSPACE / 'CinterForgeServer'),
+              str(WORKSPACE / 'CinterForgeServer/cf/build_cinterforge')]
+    bootstrap = (
+        "import os, runpy, sys; "
+        f"paths = {shared!r}; sys.path[:0] = paths; "
+        "os.environ['PYTHONPATH'] = os.pathsep.join(paths); "
+        "sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name='__main__')"
+    )
+    command = [str(interpreter), '-B', '-I', '-c', bootstrap, str(source), *arguments]
+    print(f'[Plugins CinterEnv Setup] {interpreter} {source} {" ".join(arguments)}', flush=True)
+    return subprocess.run(command, cwd=WORKSPACE, env=environment, check=False).returncode
+
+
 def run_card_assets(builds: Path, arguments: list[str]) -> int:
     """Run a standalone Card producer using the tested native RuntimeEnv."""
     with _runtime_session(builds) as session:
@@ -238,7 +262,8 @@ def execute(phase: str, builds: Path, topics: tuple[str, ...] = ()) -> dict:
     report_path.parent.mkdir(parents=True, exist_ok=True)
     # The moved producers remain repo-owned. Share only lightweight Server I/O
     # and existing read-only common libraries until the owner source can remove
-    # those dependencies. Do not require Server's cinterenv or old monolith.
+    # those dependencies. Full document Setup uses CinterEnv; database/model
+    # tasks remain host-owned, and IF/Card Build keeps the smaller RuntimeEnv.
     environment = os.environ.copy()
     shared = [str(REPO), str(REPO / 'pipeline'), str(REPO / 'pipeline/build'),
               str(WORKSPACE / 'CinterForgeServer'),
@@ -246,10 +271,16 @@ def execute(phase: str, builds: Path, topics: tuple[str, ...] = ()) -> dict:
     environment['PYTHONPATH'] = os.pathsep.join([*shared, environment.get('PYTHONPATH', '')])
     with ExitStack() as stack:
         session = None
+        setup_session = None
         for task in tasks:
             if not task['exists']:
                 print(f"[Plugins {phase}][FATAL] Missing producer source: {REPO / task['source']}", file=sys.stderr, flush=True)
                 task['returncode'] = 127
+            elif task['runtime'] == 'Server CinterEnv':
+                if setup_session is None:
+                    setup_session = stack.enter_context(_runtime_session(builds, 'CinterEnv'))
+                task['executed_interpreter'] = str(setup_session[0])
+                task['returncode'] = _run_setup_task(setup_session, REPO / task['source'], task['command'][2:])
             elif task['runtime'] == 'Server RuntimeEnv':
                 if session is None:
                     session = stack.enter_context(_runtime_session(builds))

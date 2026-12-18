@@ -53,6 +53,16 @@ remote lookup without an archive is a cache miss; a missing transport or failed
 cache lookup is an explicit Setup failure, not a cache miss. No second copy of the R2
 transport is maintained under Plugins.
 
+## Native Setup environment
+
+Full Setup runs Assistant/template mirroring, acquisition and RAG producers in
+one verified Server `CinterEnv.zip` session. These producers import spreadsheet,
+HTML and PDF libraries that are not part of lightweight DevTools Python. The
+existing Converter database dependency setup and model acquisition remain host
+operations. Setup uses the same archive verification and disposable Intermediates
+extraction contract as Card Build, selecting the CinterEnv profile instead.
+Browser-only Setup does not acquire or extract either environment.
+
 ## Native Card Build environment
 
 Card rendering uses the already staged and tested Server `RuntimeEnv.zip` for
