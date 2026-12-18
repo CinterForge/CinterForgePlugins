@@ -1045,6 +1045,83 @@ else:
                                     cwd=workspace, env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_local_if_build_reuses_server_production_and_plugins_pack_receipts(self):
+        # Use the real receipt implementation and exact-content fingerprints,
+        # but replace native compiler/packaging actions with controlled files.
+        code = r"""
+import sys, os
+from pathlib import Path
+from contextlib import ExitStack
+from unittest.mock import patch
+source, server, scratch = map(Path, sys.argv[1:])
+sys.path[:0] = [str(source), str(server)]
+import build_projects as b
+from cf.build_cinterforge.interactiveFiction import lifecycle as i, build_if_inform_toolchain
+from pack_producers import build_if_packs, stage_if_story_products, build_if_product_bundle, build_if_story_pack_bundle, if_starter_resource_sync
+builds = scratch/'Builds'; root = builds/'InteractiveFiction'
+starter = root/'Intermediates/Interactive Fiction Starter Pack'; starter.mkdir(parents=True)
+workspace = scratch/'Source'; workspace.mkdir()
+recipe = workspace/'IF'; recipe.mkdir(); (recipe/'build_projects.py').write_text('recipe')
+product = root/'result.json'
+
+def extracted(name, contents):
+    runtime = scratch/name/'Tools'; browser = scratch/name/'Code'
+    runtime.mkdir(parents=True); browser.mkdir(parents=True)
+    (browser/'entry.html').write_text(contents)
+    for component in ('Glulxe', 'Dialogue'):
+        directory = runtime/component; directory.mkdir()
+        (directory/'runtime.js').write_text(component)
+    return runtime, browser
+
+first, first_browser = extracted('extract-a', 'browser bytes')
+second, second_browser = extracted('extract-b', 'browser bytes')
+third, third_browser = extracted('extract-c', 'changed browser bytes')
+
+def stage(*_):
+    product.write_text('verified package')
+
+with ExitStack() as stack:
+    stack.enter_context(patch.object(b, 'SOURCE', recipe))
+    stack.enter_context(patch.object(b, 'WORKSPACE', workspace))
+    stack.enter_context(patch.object(i, 'native_target', return_value=('mac', 'arm64')))
+    stack.enter_context(patch.object(i, '_validate_tools', side_effect=lambda path, *_: {'home': path/'Inform7', 'dot': path/'bin/dot'}))
+    stack.enter_context(patch.object(build_if_inform_toolchain, 'require_standalone_inform6', side_effect=lambda path, *_: path/'bin/inform6'))
+    shared = stack.enter_context(patch.object(i, 'ensure_story_production'))
+    direct = stack.enter_context(patch.object(b, 'run_runtime'))
+    stack.enter_context(patch.object(i, '_pack_signature', return_value=['same verified catalog', 'current recipes']))
+    stack.enter_context(patch.object(i, '_pack_outputs', side_effect=lambda h: i.build_signature([product], h, required=True)))
+    generate = stack.enter_context(patch.object(stage_if_story_products, 'stage', side_effect=stage))
+    pack = stack.enter_context(patch.object(build_if_packs, 'build'))
+    stack.enter_context(patch.object(b, 'stage_runtime'))
+    stack.enter_context(patch.object(build_if_product_bundle, 'stage_shared_browser_runtime'))
+    stack.enter_context(patch.object(build_if_product_bundle, 'validate', return_value={'verified': True}))
+    stack.enter_context(patch.object(build_if_story_pack_bundle, 'build'))
+    stack.enter_context(patch.object(build_if_story_pack_bundle, 'validate_bundle'))
+    stack.enter_context(patch.object(if_starter_resource_sync, 'build'))
+    stack.enter_context(patch.dict(os.environ, {'CINTERFORGE_LOCAL_DEV': '1', 'CINTERFORGE_ROOT': str(scratch/'Native')}))
+    for tools, browser, count in [(first, first_browser, 1), (second, second_browser, 1), (third, third_browser, 2)]:
+        os.environ.update(CINTERFORGE_IF_RUNTIME_ROOT=str(tools), CINTERFORGE_IF_BROWSER_CODE_ROOT=str(browser))
+        b.execute('build', builds, server)
+        assert generate.call_count == pack.call_count == count
+    product.unlink()
+    b.execute('build', builds, server)
+    assert generate.call_count == pack.call_count == 3
+    assert shared.call_count == 4
+    direct.assert_not_called()
+    # A distributed, sealed RuntimeEnv does not need the developer receipt API.
+    os.environ.pop('CINTERFORGE_LOCAL_DEV')
+    b.execute('build', builds, server)
+    assert direct.call_count == 2
+    assert shared.call_count == 4
+    assert generate.call_count == pack.call_count == 4
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            result = subprocess.run([sys.executable, '-B', '-I', '-c', code,
+                                     str(PLUGIN_ROOT/'Tools/InteractiveFiction'),
+                                     str(WORKSPACE/'CinterForgeServer'), tmp],
+                                    cwd=WORKSPACE, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_explicit_svg_entrypoint_loads_without_retired_psd_imports(self):
         import subprocess
         import sys

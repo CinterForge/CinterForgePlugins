@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -105,23 +106,60 @@ def execute(phase: str, builds: Path, server: Path) -> None:
                       CINTERFORGE_GRAPHVIZ_DOT=str(tools['dot']))
     report(f'[Plugins IF {phase}] Pack sources: {SOURCE / "pack_producers"}; RuntimeEnv: {server}')
     if phase == 'build':
-        # These modules use the packaged Server root for their immutable registry
-        # and input CSV; Projects and Assets resolve through explicit storage.
-        run_runtime(server, 'cf.ifserver.maintenance.update_data', '--repo-root',
-                    server.parent, '--produce-only')
-        run_runtime(server, 'cf.ifserver.maintenance.solution_validation', '--repo-root', server.parent)
-        report('[Plugins IF] Staging Story products')
-        stage_if_story_products.stage(WORKSPACE)
-        report('[Plugins IF] Building playable Packs')
-        build_if_packs.build(WORKSPACE)
-        stage_runtime(builds, WORKSPACE)
-        build_if_product_bundle.stage_shared_browser_runtime(starter)
-        manifest = build_if_product_bundle.validate(starter)
-        (starter / 'product_manifest.json').write_text(json.dumps(manifest, indent=2, sort_keys=True) + '\n', encoding='utf-8')
-        build_if_story_pack_bundle.build(story_root(), starter, bundle, catalog)
-        build_if_story_pack_bundle.validate_bundle(bundle)
-        if_starter_resource_sync.build(starter, root / 'ToolBundles/InteractiveFictionStarterResources',
-                                       asset_root=builds / 'Assets', asset_prefix='assets')
+        local_dev = os.environ.get('CINTERFORGE_LOCAL_DEV') == '1'
+        if local_dev:
+            # Server and Plugins consume the same Project sources, graph outputs
+            # and replay evidence. Never unconditionally rerun the IF producer
+            # just because a database, Card or other Plugin changed.
+            lifecycle.ensure_story_production(sys.executable, report)
+        else:
+            run_runtime(server, 'cf.ifserver.maintenance.update_data', '--repo-root',
+                        server.parent, '--produce-only')
+            run_runtime(server, 'cf.ifserver.maintenance.solution_validation', '--repo-root', server.parent)
+
+        def package():
+            report('[Plugins IF] Staging Story products')
+            stage_if_story_products.stage(WORKSPACE)
+            report('[Plugins IF] Building playable Packs')
+            build_if_packs.build(WORKSPACE)
+            stage_runtime(builds, WORKSPACE)
+            build_if_product_bundle.stage_shared_browser_runtime(starter)
+            manifest = build_if_product_bundle.validate(starter)
+            (starter / 'product_manifest.json').write_text(json.dumps(manifest, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+            build_if_story_pack_bundle.build(story_root(), starter, bundle, catalog)
+            build_if_story_pack_bundle.validate_bundle(bundle)
+            if_starter_resource_sync.build(starter, root / 'ToolBundles/InteractiveFictionStarterResources',
+                                           asset_root=builds / 'Assets', asset_prefix='assets')
+
+        if local_dev:
+            # Plugins owns its Pack recipes; keep its packaging receipt separate
+            # from the Server's. Bind the actual sealed browser/engine inputs by
+            # relative contents (not their randomly named extraction directory).
+            receipts = root / 'Intermediates/RuntimeEnvIF'
+            hashes = lifecycle.build_if_packs._PackHashes(receipts / 'plugins-build-verification.json')
+            def inputs():
+                sealed = []
+                for path in (Path(os.environ['CINTERFORGE_IF_BROWSER_CODE_ROOT']),
+                             tools_root / 'Glulxe', tools_root / 'Dialogue'):
+                    if not path.is_dir():
+                        sealed.append((path.name, 'missing'))
+                        continue
+                    dirs, files = lifecycle.build_if_packs._tree(path, hashes, ignore=lifecycle._BUILD_IGNORE)
+                    sealed.append((path.name, sorted(dirs), sorted(files.items())))
+                # Include Plugin-authored thumbnail inputs, and compact the
+                # sealed relative inventories into a stable content identity.
+                return [lifecycle._pack_signature(hashes), lifecycle.build_signature([
+                    SOURCE / 'build_projects.py', SOURCE / 'pack_producers',
+                    WORKSPACE / 'CinterForgePlugins/Assistants/Agatha Assistant/Packs'], hashes),
+                    hashlib.sha256(json.dumps(sealed, separators=(',', ':')).encode()).hexdigest()]
+            try:
+                lifecycle._build_phase(receipts / 'plugins-story-packaging.json', inputs,
+                                       lambda: lifecycle._pack_outputs(hashes), package, report,
+                                       'Plugins story packaging')
+            finally:
+                hashes.save()
+        else:
+            package()
     elif phase == 'stage':
         lifecycle._validate_source_backed_release_readiness()
         build_if_story_pack_bundle.validate_bundle(bundle)
