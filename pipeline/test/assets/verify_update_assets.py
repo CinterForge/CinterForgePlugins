@@ -38,16 +38,8 @@ def verify_staged_products(builds_root: Path, repo_root: Path) -> dict:
 
     canonical_path = builds_root / "Intermediates/Packs/manifest.json"
     canonical = read_json(canonical_path)
-    catalog_files = (
-        repo_root / "CinterForgeWebApp/static/Code/Workspaces/Collection/cinterforge_packs.json",
-        repo_root / "CinterForgeWebApp/data/cinterforge_packs.json",
-    )
-    # Both WebApp catalogs are generated from the same discovered records. An
-    # old checked-in list must not silently supersede the freshly built list.
-    for path in catalog_files:
-        catalog = read_json(path)
-        if catalog and canonical and catalog != canonical:
-            errors.append(f"Stale Collection Pack catalog; regenerate with --update-assets: {path}")
+    # WebApp checkout snapshots are not build outputs. Verify canonical
+    # discovery against the distribution and staged Cards below.
 
     dlc = read_json(builds_root / "Packs/Manifest/pack_dlc_manifest.json")
     packs = canonical.get("packs")

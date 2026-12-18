@@ -3153,17 +3153,7 @@ def generate_packs(
     })
     _write_if_changed(pack_dlc_manifest_path, json.dumps(pack_dlc_payload, indent=2, ensure_ascii=False).encode("utf-8"))
 
-    # The generated Packs manifest is also source data for the Collection UI.
-    # Keep these checked-in webapp locations synchronized with the build
-    # intermediate manifest so the UI can drive rows, properties, and pack
-    # content browsing from data instead of hard-coded filenames.
-    collection_manifest_paths = [
-        repo_root / "CinterForgeWebApp" / "static" / "Code" / "Workspaces" / "Collection" / "cinterforge_packs.json",
-        repo_root / "CinterForgeWebApp" / "data" / "cinterforge_packs.json",
-    ]
-    for collection_manifest_path in collection_manifest_paths:
-        if _write_if_changed(collection_manifest_path, packs_manifest_bytes):
-            log(f"wrote Collection Pack manifest: {_display_path(repo_root, collection_manifest_path)}")
+    # The canonical manifest remains in Builds; WebApp staging owns its copies.
 
     if selected_card_stems is None:
         _prune_generated_files(packs_root, written_cards, (".jpg", ".zip"))

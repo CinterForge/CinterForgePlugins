@@ -237,6 +237,14 @@ class SvgProductPipelineTest(unittest.TestCase):
                 "_read_card_json": lambda *args: {"uci": "fixture-1"},
                 "_write_pack_payload_card": fixture_payload,
             }
+            snapshots = [root / 'CinterForgeWebApp' / rel for rel in (
+                'data/cinterforge_packs.json',
+                'static/Code/Workspaces/Collection/cinterforge_packs.json')]
+            for snapshot in snapshots:
+                snapshot.parent.mkdir(parents=True, exist_ok=True)
+                snapshot.write_bytes(b'{"packs": [], "source": "authored snapshot"}')
+            snapshot_bytes = [p.read_bytes() for p in snapshots]
+            snapshot_times = [p.stat().st_mtime_ns for p in snapshots]
             with ExitStack() as stack:
                 for name, replacement in boundaries.items():
                     stack.enter_context(patch.object(producer, name, replacement))
@@ -257,6 +265,8 @@ class SvgProductPipelineTest(unittest.TestCase):
                 self.assertNotEqual(hashes[0], hashlib.sha256(products[0].read_bytes()).hexdigest())
                 with zipfile.ZipFile(products[0]) as archive:
                     self.assertEqual(archive.read("Play/STORY-Lets-All-Go-to-the-Lobby/index.html"), index.read_bytes())
+            self.assertEqual(snapshot_bytes, [p.read_bytes() for p in snapshots])
+            self.assertEqual(snapshot_times, [p.stat().st_mtime_ns for p in snapshots])
             manifest = json.loads(Path(output["manifest"]).read_text())
             self.assertEqual(manifest["count"], 1)
             self.assertEqual(manifest["packs"][0]["content_id"], LOBBY)
@@ -344,6 +354,8 @@ class SvgProductPipelineTest(unittest.TestCase):
             for path in paths:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(json.dumps(canonical))
+            for snapshot in paths[1:]:
+                snapshot.write_text('{"packs": [], "source": "authored snapshot"}')
             distribution = builds / "Packs/Manifest/pack_dlc_manifest.json"
             distribution.parent.mkdir(parents=True)
             distribution.write_text(json.dumps({"schema": "cinterforge.pack_dlc_manifest.v1",
