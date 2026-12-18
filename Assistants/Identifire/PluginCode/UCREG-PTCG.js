@@ -365,7 +365,7 @@ UCRegPlugin.prototype = {
         publisher_code: "POKEMN",
         uci_type_code: "PTCG",
         api_docs_url: "https://docs.pokemontcg.io/",
-        template_name: pluginName,
+        template_name: "UCREG-POKEMON",
         source_template_name: "SOURCE-Timestamp",
         collection_scope: "identifire-ptcg",
         registry_archive: "POKEMN.zip",
@@ -374,7 +374,7 @@ UCRegPlugin.prototype = {
     global.CinterForgeIdentifirePluginContracts = global.CinterForgeIdentifirePluginContracts || {};
     global.CinterForgeIdentifirePluginContracts[pluginName] = contract;
     if (window.Cinter && typeof Cinter.RegisterCinterForgePlugin === "function") {
-        Cinter.RegisterCinterForgePlugin(pluginName, new UCRegPlugin(Cinter));
+        Cinter.RegisterCinterForgePlugin("UCREG-POKEMON", new UCRegPlugin(Cinter));
     }
     if (window.Cinter && typeof Cinter.RegisterIdentifirePlugin === "function") {
         Cinter.RegisterIdentifirePlugin(pluginName, contract);

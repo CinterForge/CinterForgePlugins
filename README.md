@@ -176,3 +176,7 @@ developer credentials are never bundled. Unchanneled `setup plugins` still
 prepares producer inputs. Authored SVGs arrive through `content internal`.
 No developer Builds writes occur during native startup. The existing new Pack
 install/purchase UI is not migrated by this change.
+
+### Full native developer installation
+
+`./Cinter setup dev` prepares the authored model catalog and the nine Converter provider indexes, then verifies and installs their bytes under the native CinterForge `Models/BuiltIn`, `Models/Downloaded` and `DataSources` directories. `--prepared-only` is the Terminal development lifecycle's post-Build/Stage entry point: it reuses prepared products, verifies copies, and does not publish or grant entitlements. The developer path installs all authored models; installation does not certify inference. Released apps retain separate built-in, direct-model and prepared-index acquisition policies.

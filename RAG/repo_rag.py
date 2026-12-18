@@ -434,11 +434,14 @@ def write_repo_rag(
         manifest['pack_card_id'] = pack_card_id
 
     if topic_id == 'cinter':
+        publishers = {'CONV-CINTER': 'CFHELP', 'CONV-HOPE': 'HOPE'}
+        if template_id not in publishers or corpus_id != 'rag.cinter':
+            raise ValueError(f'Invalid Cinter repository RAG owner: {template_id}/{corpus_id}')
         manifest.update(
             {
                 'rag_pack_id': corpus_id,
                 'owner_template': template_id,
-                'publisher': 'CINTER',
+                'publisher': publishers[template_id],
                 'game': 'cinter',
                 'files': [
                     {'path': 'records.jsonl', 'kind': 'records'},

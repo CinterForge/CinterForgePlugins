@@ -972,9 +972,9 @@ def package_examples(repo_root: Path, cinter_root: Path | None = None) -> Path |
 
 def _registry_archive_for_template(repo_root: Path, template_name: str) -> Path | None:
     registry_publishers = {
-        "UCREG-SCRY": "WIZCST",
-        "UCREG-PTCG": "POKEMN",
-        "UCREG-YGDB": "KONAMI",
+        "UCREG-MAGIC": "WIZCST",
+        "UCREG-POKEMON": "POKEMN",
+        "UCREG-YUGIOH": "KONAMI",
     }
     publisher = registry_publishers.get(template_name.upper())
     if not publisher:
@@ -1326,7 +1326,8 @@ def _svg_template_runtime_members(repo_root: Path, name: str) -> dict[str, Path]
     the separate installer reference contract.
     """
     members: dict[str, Path] = {}
-    stem = name
+    from cf.io.CinterPluginScripts import ALIASES
+    stem = ALIASES.get(name, name)
     while stem:
         script = _assistant_owned_file(repo_root, stem + ".js")
         if script is not None:

@@ -391,7 +391,7 @@ def main(argv: list[str] | None = None) -> int:
         argv[1:3] = ['publish']
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('phase', choices=('setup', 'build', 'stage', 'test', 'publish', 'all'))
-    parser.add_argument('product', choices=('plugins', 'models', 'all', 'publish', 'UCReg'))
+    parser.add_argument('product', choices=('plugins', 'models', 'dev', 'all', 'publish', 'UCReg'))
     parser.add_argument('channel', nargs='?', choices=('internal', 'beta'))
     parser.add_argument('--repo-root', type=Path, default=Path(__file__).resolve().parent)
     parser.add_argument('--builds', type=Path)
@@ -400,11 +400,42 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--rag-topics', nargs='+', default=[],
                         help='Setup: select RAG topic(s) for incremental owner-controlled preparation')
     parser.add_argument('--local-catalog', type=Path, help='Stage-only local development manifest; no publication')
+    parser.add_argument('--prepared-only', action='store_true',
+                        help='Developer setup: install existing prepared model and database products')
+    parser.add_argument('--model', help='Setup models: acquire a Forge model or the official Pleias tokenizer into native storage')
     parser.add_argument('--dry-run', action='store_true',
                         help='Plan model lifecycle without network access or source mutation')
     args = parser.parse_args(argv)
     repo = args.repo_root.resolve()
     builds = (args.builds or repo.parent / 'Builds').resolve()
+    if args.product == 'dev':
+        if (args.phase != 'setup' or args.scope != 'all' or args.channel or args.dry_run or
+                args.model or args.rag_topics or args.local_catalog):
+            parser.error('use setup dev [--prepared-only]')
+        from pipeline.development_install import install_prepared
+        from pipeline.build.models.model_pipeline import native_root, prepare_catalog
+        if not args.prepared_only:
+            # Standalone developer Setup acquires missing prepared products via
+            # their existing owner entry points, not a second downloader.
+            converter = repo.parent / 'CinterForgeConverter'
+            subprocess.run([sys.executable, '-B', str(converter / 'build.py'), 'setup-databases'], cwd=converter, check=True)
+            subprocess.run([sys.executable, '-B', str(converter / 'build.py'), 'databases', '--builds', str(builds)], cwd=converter, check=True)
+            prepare_catalog(builds)
+        result = install_prepared(repo, builds, native_root())
+        print(f'[Plugins setup dev] {json.dumps(result, sort_keys=True)}', flush=True)
+        return 0
+    if args.prepared_only:
+        parser.error('--prepared-only requires setup dev')
+    if args.model is not None:
+        if ((args.phase, args.product, args.scope) != ('setup', 'models', 'all') or
+                args.channel or args.dry_run or args.rag_topics or args.local_catalog is not None or
+                args.builds is not None or args.repo_root.resolve() != Path(__file__).resolve().parent):
+            parser.error('--model requires setup models --model ID with no other scope or destination options')
+        from pipeline.build.models.model_pipeline import install_forge_model, install_pleias_tokenizer, native_root
+        destination = (install_pleias_tokenizer(native_root()) if args.model == "pleias-rag-1b-q4_k_m"
+                       else install_forge_model(args.model, native_root()))
+        print(f'[Plugins setup models] acquired {args.model}: {destination}; inference not verified', flush=True)
+        return 0
     if args.local_catalog is not None:
         if (args.phase, args.product, args.scope) != ('stage', 'plugins', 'all') or args.channel or args.dry_run:
             parser.error('--local-catalog requires stage plugins')

@@ -339,6 +339,50 @@ def stage_cinter_model(builds: Path, native_root: Path) -> Path:
     return target
 
 
+PLEIAS_TOKENIZER_REPO = "PleIAs/Pleias-RAG-1B"
+PLEIAS_TOKENIZER_REVISION = "c2903193af5f76e28adc52850ca3e1a1b5dbfa9d"
+
+
+def install_pleias_tokenizer(application_root: Path) -> Path:
+    """Explicit setup of the official Pleias tokenizer, not replacement weights."""
+    from huggingface_hub import HfApi, hf_hub_download
+    folder = application_root / 'Models/BuiltIn/pleias-rag-1b-q4_k_m'
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / 'tokenizer.json'
+    receipt = folder / 'tokenizer-receipt.json'
+    source = PLEIAS_TOKENIZER_REPO + '@' + PLEIAS_TOKENIZER_REVISION
+    if target.is_file() and receipt.is_file():
+        old = json.loads(receipt.read_text(encoding='utf-8'))
+        if old.get('source') == source and old.get('sha256') == hashlib.sha256(target.read_bytes()).hexdigest():
+            return target
+        raise RuntimeError(f'Existing Pleias tokenizer does not match its receipt: {target}')
+    if target.exists() or receipt.exists():
+        raise RuntimeError(f'Incomplete or unmanaged Pleias tokenizer: {target}')
+    info = HfApi().model_info(PLEIAS_TOKENIZER_REPO, revision=PLEIAS_TOKENIZER_REVISION, files_metadata=True, token=False)
+    member = next((item for item in info.siblings if item.rfilename == 'tokenizer.json'), None)
+    if info.sha != PLEIAS_TOKENIZER_REVISION or not member or not member.size:
+        raise RuntimeError('Official pinned Pleias tokenizer could not be resolved')
+    downloaded = Path(hf_hub_download(PLEIAS_TOKENIZER_REPO, 'tokenizer.json', revision=PLEIAS_TOKENIZER_REVISION, token=False))
+    data = downloaded.read_bytes()
+    if len(data) != member.size:
+        raise RuntimeError('Incomplete official Pleias tokenizer download')
+    tokenizer = json.loads(data)
+    special = {row['content'] for row in tokenizer.get('added_tokens', [])}
+    if not {'<|query_start|>', '<|query_end|>', '<|answer_start|>', '<|answer_end|>'} <= special:
+        raise RuntimeError('Unexpected Pleias tokenizer control tokens')
+    work_root = application_root / 'Intermediates'
+    work_root.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='PleiasTokenizer-', dir=work_root) as work:
+        temp = Path(work) / 'tokenizer.json'
+        temp.write_bytes(data)
+        meta = Path(work) / 'tokenizer-receipt.json'
+        meta.write_text(json.dumps({'source': source, 'sha256': hashlib.sha256(data).hexdigest(), 'bytes': len(data)}, indent=2) + '\n')
+        os.replace(temp, target)
+        os.replace(meta, receipt)
+    print(f'[models] verified official Pleias tokenizer: {target}', flush=True)
+    return target
+
+
 def native_root() -> Path:
     server_root = Path(__file__).resolve().parents[4] / "CinterForgeServer"
     if str(server_root) not in sys.path:
@@ -347,14 +391,67 @@ def native_root() -> Path:
     return Path(application_root(create=True))
 
 
+def install_forge_model(model_id: str, application_root: Path) -> Path:
+    """Explicit native acquisition of the authored image-generation model.
+
+    This is an acquisition receipt, not an inference-compatibility receipt.
+    Do not publish the downloaded weights or write into the developer Builds tree.
+    """
+    item = next((row for row in entries() if row['ID'] == model_id and
+                 row['Category'] == 'Image Models' and row['Download Mode'] == 'repository'), None)
+    if item is None:
+        raise ValueError(f'Unknown authored Forge generation model: {model_id}')
+    destination = application_root / 'Models/Downloaded' / model_id
+    selector = model_installer()
+    plan = selector.inspect(item['HuggingFace Repo'], item['Revision'] or None)
+    if destination.exists():
+        manifest = destination / 'cinterforge-model.json'
+        if not manifest.is_file():
+            raise RuntimeError(f'Unmanaged model destination: {destination}')
+        previous = json.loads(manifest.read_text(encoding='utf-8'))
+        if all(previous.get(key) == value for key, value in plan.items()) and all(
+                (destination / name).is_file() and (destination / name).stat().st_size == size
+                for name, size in plan['sizes'].items()):
+            print(f'[models] verified existing Forge download: {destination}', flush=True)
+            return destination
+        raise RuntimeError(f'Model destination differs from the current acquisition plan: {destination}; preserve it until an explicit update is available')
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    # Acquire in disposable storage and promote only a complete verified layout.
+    work_root = application_root / 'Intermediates'
+    work_root.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='ForgeModel-', dir=work_root) as work:
+        candidate = Path(work) / model_id
+        selector.install(plan, candidate)
+        cache = candidate / '.cache'
+        if cache.is_dir():
+            shutil.rmtree(cache)
+        candidate.rename(destination)
+    print(f'[models] Forge model acquired; inference not verified: {destination}', flush=True)
+    return destination
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=("prepare", "prepare-builtins", "prepare-catalog", "test-catalog"))
-    parser.add_argument("--builds", required=True, type=Path)
+    parser.add_argument("mode", choices=("prepare", "prepare-builtins", "prepare-catalog", "test-catalog", "install-forge"))
+    parser.add_argument("--builds", type=Path)
+    parser.add_argument("--model")
+    parser.add_argument("--application-root", type=Path, help="Native root supplied by the authenticated staged application")
     args = parser.parse_args()
+    if args.mode == "install-forge":
+        if not args.model or args.builds is not None:
+            parser.error("install-forge requires --model and does not use Builds")
+        root = args.application_root if args.application_root is not None else native_root()
+        if not root.is_absolute() or root.is_symlink():
+            parser.error("Unsafe native application root")
+        install_forge_model(args.model, root)
+        return
+    if args.builds is None or args.model is not None or args.application_root is not None:
+        parser.error("--builds is required for this mode; --model is for install-forge")
     if args.mode == "prepare-catalog":
         prepare_catalog(args.builds)
-        stage_cinter_model(args.builds, native_root())
+        root = native_root()
+        stage_cinter_model(args.builds, root)
+        install_pleias_tokenizer(root)
         return
     if args.mode == "test-catalog":
         for item in entries():
@@ -368,7 +465,9 @@ def main():
     if len(builtin_models) != 1 or builtin_models[0]["Precision"] != "q4_k_m":
         raise ValueError("Exactly one Cinter BuiltIn model (Pleias Q4_K_M) is required")
     download_gguf(args.builds, builtin_models[0])
-    stage_cinter_model(args.builds, native_root())
+    root = native_root()
+    stage_cinter_model(args.builds, root)
+    install_pleias_tokenizer(root)
 
 if __name__ == "__main__":
     main()

@@ -365,7 +365,7 @@ UCRegPlugin.prototype = {
         publisher_code: "WIZCST",
         uci_type_code: "SCRY",
         api_docs_url: "https://scryfall.com/docs/api",
-        template_name: pluginName,
+        template_name: "UCREG-MAGIC",
         source_template_name: "SOURCE-Timestamp",
         collection_scope: "identifire-scry",
         registry_archive: "WIZCST.zip",
@@ -374,7 +374,7 @@ UCRegPlugin.prototype = {
     global.CinterForgeIdentifirePluginContracts = global.CinterForgeIdentifirePluginContracts || {};
     global.CinterForgeIdentifirePluginContracts[pluginName] = contract;
     if (window.Cinter && typeof Cinter.RegisterCinterForgePlugin === "function") {
-        Cinter.RegisterCinterForgePlugin(pluginName, new UCRegPlugin(Cinter));
+        Cinter.RegisterCinterForgePlugin("UCREG-MAGIC", new UCRegPlugin(Cinter));
     }
     if (window.Cinter && typeof Cinter.RegisterIdentifirePlugin === "function") {
         Cinter.RegisterIdentifirePlugin(pluginName, contract);

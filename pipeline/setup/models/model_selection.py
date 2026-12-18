@@ -14,7 +14,7 @@ EXCLUDED = ('optimizer', 'training', 'checkpoint-', 'logs/', 'samples/', 'exampl
 def inspect(repository: str, revision: str | None = None, filename: str | None = None) -> dict:
     from huggingface_hub import HfApi, hf_hub_download
     api = HfApi()
-    info = api.model_info(repository, revision=revision, files_metadata=True)
+    info = api.model_info(repository, revision=revision, files_metadata=True, token=False)
     available = {entry.rfilename: entry for entry in info.siblings}
     names = set(available)
     if filename:
@@ -24,7 +24,7 @@ def inspect(repository: str, revision: str | None = None, filename: str | None =
         format_name = Path(filename).suffix.lower().lstrip('.')
     elif 'model_index.json' in names:
         # Diffusers: only components declared in model_index.json, no root checkpoint duplicates.
-        index_path = hf_hub_download(repository, 'model_index.json', revision=info.sha)
+        index_path = hf_hub_download(repository, 'model_index.json', revision=info.sha, token=False)
         components = json.loads(Path(index_path).read_text(encoding='utf-8'))
         directories = {key for key, value in components.items() if not key.startswith('_') and isinstance(value, list) and value[0] is not None}
         chosen = {'model_index.json'}
@@ -80,7 +80,7 @@ def install(plan: dict, destination: Path) -> dict:
             print(f'[models] unchanged: {destination}', flush=True)
             return plan
     snapshot_download(repo_id=plan['repo_id'], revision=plan['sha'],
-                      allow_patterns=plan['files'], local_dir=str(destination))
+                      allow_patterns=plan['files'], local_dir=str(destination), token=False)
     for name, size in plan['sizes'].items():
         target = destination / name
         if not target.is_file() or target.stat().st_size != size:

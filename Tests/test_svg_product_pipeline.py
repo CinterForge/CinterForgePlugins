@@ -45,6 +45,25 @@ class SvgProductPipelineTest(unittest.TestCase):
                     producer._svg_template_runtime_members(WORKSPACE, "CONV-CINTER")
                 self.assertEqual(producer._svg_template_runtime_members(WORKSPACE, "No-Plugin"), {})
 
+    def test_current_identifire_registry_payloads(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            output = root / "Registry/Output"
+            output.mkdir(parents=True)
+            with patch.object(producer, "builds_root", return_value=root):
+                for template, publisher, script in (("UCREG-MAGIC", "WIZCST", "UCREG-SCRY"),
+                        ("UCREG-POKEMON", "POKEMN", "UCREG-PTCG"), ("UCREG-YUGIOH", "KONAMI", "UCREG-YGDB")):
+                    archive = output / (publisher + ".zip")
+                    without_registry = producer._svg_template_runtime_members(WORKSPACE, template)
+                    self.assertIn(script + ".js", without_registry)
+                    with zipfile.ZipFile(archive, "w") as z:
+                        z.writestr(publisher + "/Cards.csv", "uci,name\nfixture,Card\n")
+                    members = producer._svg_template_runtime_members(WORKSPACE, template)
+                    self.assertEqual(members, without_registry)
+                    self.assertFalse(any(n.startswith("Assets/Registry/") for n in members))
+                    self.assertIn(script + ".js", members)
+                    self.assertIn(f'RegisterCinterForgePlugin("{template}"', members[script + ".js"].read_text())
+
     def test_real_pack_and_mod_identity(self):
         face = producer._pack_template_svg_from_spec(
             WORKSPACE, {"pack_path": f"Retired/PSD/{LOBBY}.psd"}

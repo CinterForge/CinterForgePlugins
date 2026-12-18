@@ -64,6 +64,51 @@ class CinterModelCatalogTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "incomplete model member"):
                 model_pipeline.stage_cinter_model(root, native)
 
+    def test_full_developer_installation_uses_prepared_inventory(self):
+        from pipeline import development_install
+        import sqlite3
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            builds, native = root / 'Builds', root / 'Native'
+            native.mkdir()
+            for row in model_pipeline.entries():
+                folder = model_pipeline.catalog_model_folder(builds, row)
+                folder.mkdir(parents=True, exist_ok=True)
+                name = row['File Name'] if row['Precision'] or row['Download Mode'] == 'file' else 'model.safetensors'
+                source = folder / name
+                source.write_bytes(b'fixture weights')
+                if row['Precision']:
+                    receipt = {'filename': name, 'precision': row['Precision'], 'size': source.stat().st_size}
+                else:
+                    receipt = {'sizes': {name: source.stat().st_size}}
+                (folder / 'cinterforge-model.json').write_text(json.dumps(receipt))
+            providers = development_install.converter_sources(PLUGIN_ROOT)
+            self.assertEqual(len(providers), 9)
+            for relative in providers.values():
+                target = builds / 'Databases' / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with sqlite3.connect(target) as db:
+                    db.execute('create table test (value text)')
+            tokenizer = native / 'Models/BuiltIn/pleias-rag-1b-q4_k_m/tokenizer.json'
+            tokenizer.parent.mkdir(parents=True)
+            tokenizer.write_text('{}')
+            tokenizer.with_name('tokenizer-receipt.json').write_text('{}')
+            with patch.object(model_pipeline, 'install_pleias_tokenizer', return_value=tokenizer):
+                first = development_install.install_prepared(PLUGIN_ROOT, builds, native)
+                self.assertEqual(len(first['models']), 7)
+                self.assertEqual(len(first['databases']), 9)
+                self.assertFalse(first['inference_verified'])
+                self.assertGreater(first['changed_files'], 0)
+                self.assertEqual(development_install.install_prepared(PLUGIN_ROOT, builds, native)['changed_files'], 0)
+                self.assertTrue((native / 'Models/Downloaded/mitsua-diffusion-one/cinterforge-model.json').is_file())
+                self.assertTrue((native / 'Models/Downloaded/pleias-rag-1b-f16/tokenizer.json').is_file())
+                relative = next(iter(providers.values()))
+                (native / 'DataSources' / relative).unlink()
+                self.assertEqual(development_install.install_prepared(PLUGIN_ROOT, builds, native)['changed_files'], 1)
+                (builds / 'Databases' / relative).unlink()
+                with self.assertRaisesRegex(RuntimeError, 'Missing prepared'):
+                    development_install.install_prepared(PLUGIN_ROOT, builds, native)
+
     def test_legacy_distribution_cannot_restore_old_templates(self):
         from pipeline.publish import _catalog_reports
         with tempfile.TemporaryDirectory() as tmp:
@@ -253,6 +298,48 @@ class CinterModelCatalogTest(unittest.TestCase):
         self.assertTrue(all(Path(task["path"]).is_file() for task in explicit))
         self.assertEqual([task["argv"][2] for task in explicit], ["prepare-builtins", "prepare"])
 
+
+    def test_explicit_forge_acquisition_is_native_and_atomic(self):
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work) / 'Native'
+            plan = dict(repo_id='Mitsua/mitsua-diffusion-one', sha='fixture', format='diffusers',
+                        files=['weights.bin'], sizes={'weights.bin': 3}, bytes=3)
+            def install(value, candidate):
+                candidate.mkdir(parents=True)
+                (candidate / 'weights.bin').write_bytes(b'123')
+                (candidate / 'cinterforge-model.json').write_text(json.dumps(value))
+            with patch.object(model_pipeline, 'model_installer', return_value=SimpleNamespace(
+                    inspect=lambda *_: plan, install=install)):
+                destination = model_pipeline.install_forge_model('mitsua-diffusion-one', root)
+                self.assertEqual(destination, root / 'Models/Downloaded/mitsua-diffusion-one')
+                self.assertEqual((destination / 'weights.bin').read_bytes(), b'123')
+                self.assertEqual(model_pipeline.install_forge_model('mitsua-diffusion-one', root), destination)
+                with self.assertRaises(ValueError):
+                    model_pipeline.install_forge_model('unknown', root)
+                (destination / 'weights.bin').write_bytes(b'bad size')
+                with self.assertRaisesRegex(RuntimeError, 'differs'):
+                    model_pipeline.install_forge_model('mitsua-diffusion-one', root)
+                self.assertEqual((destination / 'weights.bin').read_bytes(), b'bad size')
+            self.assertFalse((root / 'Builds').exists())
+
+    def test_public_forge_model_setup_dispatch(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('plugins_public_lifecycle', PLUGIN_ROOT / 'lifecycle.py')
+        lifecycle = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(lifecycle)
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work) / 'Native'
+            with patch.object(model_pipeline, 'native_root', return_value=root), \
+                    patch.object(model_pipeline, 'install_forge_model', return_value=root / 'Models/Downloaded/mitsua-diffusion-one') as acquire:
+                self.assertEqual(lifecycle.main(['setup', 'models', '--model', 'mitsua-diffusion-one']), 0)
+                acquire.assert_called_once_with('mitsua-diffusion-one', root)
+                for args in (['build', 'models'], ['setup', 'plugins'], ['setup', 'models', 'beta'],
+                             ['setup', 'models', '--builds', work], ['setup', 'models', '--dry-run']):
+                    with self.assertRaises(SystemExit) as error:
+                        lifecycle.main([*args, '--model', 'mitsua-diffusion-one'])
+                    self.assertEqual(error.exception.code, 2)
+                self.assertEqual(acquire.call_count, 1)
 
     def test_hf_assets_owned_by_plugins(self):
         source = PLUGIN_ROOT / 'pipeline/build/models'

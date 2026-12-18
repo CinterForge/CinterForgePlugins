@@ -366,7 +366,7 @@ UCRegPlugin.prototype = {
         publisher_code: "KONAMI",
         uci_type_code: "YGDB",
         api_docs_url: "https://ygoprodeck.com/api-guide/",
-        template_name: pluginName,
+        template_name: "UCREG-YUGIOH",
         source_template_name: "SOURCE-Timestamp",
         collection_scope: "identifire-ygdb",
         registry_archive: "KONAMI.zip",
@@ -375,7 +375,7 @@ UCRegPlugin.prototype = {
     global.CinterForgeIdentifirePluginContracts = global.CinterForgeIdentifirePluginContracts || {};
     global.CinterForgeIdentifirePluginContracts[pluginName] = contract;
     if (window.Cinter && typeof Cinter.RegisterCinterForgePlugin === "function") {
-        Cinter.RegisterCinterForgePlugin(pluginName, new UCRegPlugin(Cinter));
+        Cinter.RegisterCinterForgePlugin("UCREG-YUGIOH", new UCRegPlugin(Cinter));
     }
     if (window.Cinter && typeof Cinter.RegisterIdentifirePlugin === "function") {
         Cinter.RegisterIdentifirePlugin(pluginName, contract);

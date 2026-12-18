@@ -36,6 +36,21 @@ class PluginsLifecycleTests(unittest.TestCase):
         self.faq('CONV-CINTER', 'public-review', 'starter-not-reviewed-against-rag')
         self.faq('CONV-HOPE', 'internal', 'starter-not-reviewed-against-rag')
 
+    def test_repository_rag_uses_conversation_owner_publisher(self):
+        from RAG.repo_rag import write_repo_rag
+        docs = self.root / 'docs'
+        docs.mkdir()
+        (docs / 'guide.md').write_text('# Cinter documentation\nAn actual example of local content.\n')
+        for template, publisher in (('CONV-CINTER', 'CFHELP'), ('CONV-HOPE', 'HOPE')):
+            output = self.builds / template
+            report = write_repo_rag(topic_id='cinter', corpus_id='rag.cinter',
+                                    template_id=template, scan_root=docs, roots=[docs], out_root=output)
+            self.assertTrue(report['ok'])
+            manifest = json.loads((output / 'manifest.json').read_text())
+            self.assertEqual(manifest['publisher'], publisher)
+            self.assertEqual(manifest['owner_template'], template)
+            self.assertEqual(manifest['rag_pack_id'], 'rag.cinter')
+
     def test_public_snapshot_uses_https_without_credentials_and_propagates_failure(self):
         from types import ModuleType
         from pipeline.setup.models import huggingface_snapshot_subset as snapshot
