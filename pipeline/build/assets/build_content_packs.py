@@ -14,6 +14,7 @@ import tempfile
 import zipfile
 
 WORKSPACE = Path(__file__).resolve().parents[4]
+CONTENT_TEMPLATE = 'PACK-CONTENT-Template.svg'
 sys.path[:0] = [str(WORKSPACE / 'CinterForgeTerminal/webapp'), str(WORKSPACE / 'CinterForgeServer')]
 
 
@@ -83,6 +84,22 @@ def render_card(template, thumbnail, output, name, count, previous_uci=None):
     return metadata['uci']
 
 
+def content_template(builds):
+    """Find the single authored Content Pack SVG, including case-only renames."""
+    root = builds / 'Templates/SVG'
+    templates = sorted(p for p in root.rglob('*.svg')
+                       if p.name.casefold() == CONTENT_TEMPLATE.casefold()
+                       and p.is_file() and not p.is_symlink()
+                       and not any(x.startswith('.') or x == '__MACOSX'
+                                   for x in p.relative_to(root).parts))
+    if not templates:
+        raise RuntimeError(f'Missing authored {CONTENT_TEMPLATE} under {root}; '
+                           'run Terminal ./Cinter setup content internal after the current SVGs are published')
+    if len(templates) != 1:
+        raise RuntimeError(f'Expected one authored {CONTENT_TEMPLATE}; case-conflicting or duplicate files: {templates}')
+    return templates[0]
+
+
 def build(builds):
     os.environ['CINTER_BUILDS_ROOT'] = str(builds)
     from runtime.assets.asset_migration_commands import generate_content_pack_galleries, _write_if_changed
@@ -96,11 +113,7 @@ def build(builds):
     if not csv_path.is_file():
         csv_path = assets / 'ContentPacks/assets/AssetMigration.csv'
     counts = pack_counts(csv_path)
-    templates = [p for p in (builds / 'Templates/SVG').rglob('*.svg') if p.stem.casefold() == 'pack-content-template']
-    templates = [p for p in templates if p.is_file() and not p.is_symlink() and not any(x.startswith('.') or x == '__MACOSX' for x in p.relative_to(builds / 'Templates/SVG').parts)]
-    if len(templates) != 1:
-        raise RuntimeError(f'Expected one authored PACk-CONTENT-Template.svg: {templates}')
-    template = templates[0]
+    template = content_template(builds)
     vendor = WORKSPACE / 'CinterForgeServer/cf/ifserver/resources/Code/IFPlayer/Runtime/Libs/vendor/babylon/9.26.1'
     gallery = assets / 'MCAddons'
     if len({hashlib.sha256(name.encode()).hexdigest()[:8] for name in counts}) != len(counts):
@@ -132,7 +145,7 @@ def build(builds):
         folder = gallery / name
         thumb = assets / 'ContentPacks' / name / 'thumbnail.png'
         output = folder / 'ContentPack.jpg'
-        inputs = hashlib.sha256(json.dumps([producer, sha(template), sha(thumb), name, count]).encode()).hexdigest()
+        inputs = hashlib.sha256(json.dumps([producer, template.name, sha(template), sha(thumb), name, count]).encode()).hexdigest()
         old = previous.get(name, {})
         if output.is_file() and not output.is_symlink() and old.get('inputs') == inputs and old.get('sha256') == sha(output):
             uci = old['uci']

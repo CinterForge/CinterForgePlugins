@@ -290,6 +290,11 @@ def execute(phase: str, builds: Path, topics: tuple[str, ...] = ()) -> dict:
             session = stack.enter_context(_runtime_session(builds))
         if any(task['runtime'] == 'Server CinterEnv' for task in tasks):
             setup_session = stack.enter_context(_runtime_session(builds, 'CinterEnv'))
+        if phase == 'build':
+            # The authored SVG must have arrived during Content setup. Check
+            # before expensive database, Story and Card production.
+            from pipeline.build.assets.build_content_packs import content_template
+            content_template(builds)
         for task in tasks:
             if not task['exists']:
                 print(f"[Plugins {phase}][FATAL] Missing producer source: {REPO / task['source']}", file=sys.stderr, flush=True)
@@ -335,4 +340,5 @@ def main() -> int:
     return 0
 
 if __name__ == '__main__':
+    sys.path.insert(0, str(REPO))
     raise SystemExit(main())

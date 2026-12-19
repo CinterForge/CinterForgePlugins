@@ -918,11 +918,27 @@ class OwnerCutoverTest(unittest.TestCase):
                     production.execute('build', builds)
                 host.assert_not_called()
 
+    def test_missing_content_template_blocks_before_database_build(self):
+        production = load_production()
+        with tempfile.TemporaryDirectory() as tmp:
+            builds = Path(tmp)
+            with mock.patch.object(production, 'card_runtime', return_value=(builds / 'RuntimeEnv.zip', 'python/bin/cinter-python')), \
+                 mock.patch.object(production, '_extract_runtime'), \
+                 mock.patch.object(production.subprocess, 'run') as host, \
+                 mock.patch.object(production, '_run_runtime_task') as runtime:
+                with self.assertRaisesRegex(RuntimeError, 'Missing authored PACK-CONTENT-Template.svg'):
+                    production.execute('build', builds)
+                host.assert_not_called()
+                runtime.assert_not_called()
+
     def test_if_project_failure_stops_card_build_and_cleans_runtime(self):
         production = load_production()
         with tempfile.TemporaryDirectory() as tmp:
             builds = Path(tmp)
             archive = builds / 'RuntimeEnv.zip'
+            template = builds / 'Templates/SVG/Content/PACK-CONTENT-Template.svg'
+            template.parent.mkdir(parents=True)
+            template.write_text('<svg/>')
             with mock.patch.object(production.subprocess, 'run', return_value=mock.Mock(returncode=0)), \
                  mock.patch.object(production, 'card_runtime', return_value=(archive, 'python/bin/cinter-python')), \
                  mock.patch.object(production, '_extract_runtime') as extract, \
@@ -940,6 +956,9 @@ class OwnerCutoverTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             builds = Path(tmp)
             archive = builds / 'RuntimeEnv.zip'
+            template = builds / 'Templates/SVG/Content/PACK-CONTENT-Template.svg'
+            template.parent.mkdir(parents=True)
+            template.write_text('<svg/>')
             with mock.patch.object(production.subprocess, 'run', return_value=mock.Mock(returncode=0)), \
                  mock.patch.object(production, 'card_runtime', return_value=(archive, 'python/bin/cinter-python')), \
                  mock.patch.object(production, '_extract_runtime') as extract, \

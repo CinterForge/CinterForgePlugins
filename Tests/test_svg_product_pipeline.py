@@ -78,12 +78,35 @@ class SvgProductPipelineTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Invalid Content Pack name'):
                 generate_content_pack_galleries(assets, vendor, pack_names=['../Escape'])
 
+    def test_content_pack_template_case_rename(self):
+        from assets import build_content_packs as content
+        with tempfile.TemporaryDirectory() as temp:
+            builds = Path(temp)
+            folder = builds / 'Templates/SVG/Content'
+            folder.mkdir(parents=True)
+            with self.assertRaisesRegex(RuntimeError, 'Missing authored PACK-CONTENT-Template.svg'):
+                content.content_template(builds)
+            legacy = folder / 'PACk-CONTENT-Template.svg'
+            legacy.write_text('<svg/>')
+            self.assertEqual(content.content_template(builds), legacy)
+            canonical = folder / 'PACK-CONTENT-Template.svg'
+            # Use a distinct intermediate name on case-insensitive volumes.
+            interim = folder / 'rename.svg'
+            legacy.rename(interim)
+            interim.rename(canonical)
+            self.assertEqual(content.content_template(builds), canonical)
+            duplicate = folder / 'Duplicate' / legacy.name
+            duplicate.parent.mkdir()
+            duplicate.write_text('<svg/>')
+            with self.assertRaisesRegex(RuntimeError, 'case-conflicting or duplicate'):
+                content.content_template(builds)
+
     def test_content_pack_build_without_minecraft_export(self):
         from assets import build_content_packs as content
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             builds = root / 'Builds'
-            template = builds / 'Templates/SVG/PACk-CONTENT-Template.svg'
+            template = builds / 'Templates/SVG/Content/PACK-CONTENT-Template.svg'
             template.parent.mkdir(parents=True)
             template.write_text('<svg/>')
             native = root / 'CinterForge'
