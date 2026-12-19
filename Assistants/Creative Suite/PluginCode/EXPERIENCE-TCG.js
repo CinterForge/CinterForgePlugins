@@ -99,12 +99,14 @@ ExperienceTCGPlugin.prototype = {
             },
             forgeUI: {
                 stylesheet: "forge-ui.css",
-                stage: {
-                    mode: "iframe",
-                    startCommand: "/creative-suite/start",
-                    url: "http://127.0.0.1:8090/",
-                    title: "CinterForge Creative Suite"
-                },
+                stage: (typeof window !== "undefined" && window.CINTERFORGE_DESKTOP_HOST === true)
+                    ? { mode: "canvas" }
+                    : {
+                        mode: "iframe",
+                        startCommand: "/creative-suite/start",
+                        url: "http://127.0.0.1:8090/",
+                        title: "CinterForge Creative Suite"
+                    },
                 // Experience cards author a real source image card.  Do not hide
                 // that panel the way AICTRL hides generation/input plumbing.
                 sourceImagePanel: true,
@@ -430,10 +432,20 @@ ExperienceTCGPlugin.prototype = {
         // object from another card replace the thumbnail selected for this card.
         var sourceUCI = this.firstNonEmpty(metadata.source_image_uci, metadata.source_uci, metadata.source_card_uci) || this.GetCardUCIString(sourceCard);
 
-        metadata.template_name = "EXPERIENCE-TCG";
-        metadata.template = "EXPERIENCE-TCG";
-        metadata.template_id = "EXPERIENCE-TCG";
-        metadata.templateId = "EXPERIENCE-TCG";
+        // The family plugin owns behavior, not the face identity. Retain the
+        // concrete authored template selected by ApplicationState/Forge.
+        var candidates = [metadata.template_name, metadata.template, metadata.template_id,
+            metadata.templateId, card && card.template_name, card && card.template,
+            workspace && workspace.gCinter && workspace.gCinter.gCurrentTemplateName,
+            this.gCinter && this.gCinter.gCurrentTemplateName];
+        var templateName = candidates.map(this.clean).find(function (name) {
+            return /^EXPERIENCE-TCG(?:-[A-Za-z0-9_-]+)?$/.test(name);
+        });
+        if (!templateName) throw new Error("Experience Card template identity is missing");
+        metadata.template_name = templateName;
+        metadata.template = templateName;
+        metadata.template_id = templateName;
+        metadata.templateId = templateName;
 
         metadata.card_category = "TCG";
         metadata.card_section = "TCG";
@@ -477,8 +489,8 @@ ExperienceTCGPlugin.prototype = {
 
         if (card) {
             card.metadata = metadata;
-            card.template_name = "EXPERIENCE-TCG";
-            card.template = "EXPERIENCE-TCG";
+            card.template_name = templateName;
+            card.template = templateName;
             card.card_category = metadata.card_category;
             card.cf_card_type = "experience-tcg";
             card.kind = "experience-tcg";
@@ -512,10 +524,10 @@ ExperienceTCGPlugin.prototype = {
         metadata = this.PrepareCardMetadata(workspace || null, metadata || {}, card || null);
 
         saveData.metadata = metadata;
-        saveData.template_name = "EXPERIENCE-TCG";
-        saveData.template = "EXPERIENCE-TCG";
-        saveData.template_id = "EXPERIENCE-TCG";
-        saveData.templateId = "EXPERIENCE-TCG";
+        saveData.template_name = metadata.template_name;
+        saveData.template = metadata.template;
+        saveData.template_id = metadata.template_id;
+        saveData.templateId = metadata.templateId;
         saveData.card_category = "TCG";
         saveData.card_section = "TCG";
         saveData.card_folder = "EXPC";

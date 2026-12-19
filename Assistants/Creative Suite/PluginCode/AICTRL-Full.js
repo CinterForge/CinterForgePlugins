@@ -3120,7 +3120,7 @@ AICTRLPlugin.prototype = {
         return {
             llm_model_id: String(llm.id || llm.value || ""),
             llm_model_name: String(llm.name || llm.label || llm.id || ""),
-            llm_model_runtime: String(llm.model_runtime || llm.modelRuntime || "").toLowerCase(),
+            llm_model_runtime: String(llm.model_runtime || llm.modelRuntime || llm.runtime || "").toLowerCase(),
             llm_model_path: String(llm.model_file_path || llm.modelFilePath || llm.model_path || llm.modelPath || "")
         };
     },
@@ -3164,7 +3164,7 @@ AICTRLPlugin.prototype = {
         return {
             llm_model_id: String(llm.id || ""),
             llm_model_name: String(llm.name || llm.label || llm.id || ""),
-            llm_model_runtime: String(llm.model_runtime || llm.modelRuntime || "").toLowerCase(),
+            llm_model_runtime: String(llm.model_runtime || llm.modelRuntime || llm.runtime || "").toLowerCase(),
             llm_model_path: String(llm.model_file_path || llm.modelFilePath || llm.model_path || llm.modelPath || "")
         };
     },
@@ -3220,6 +3220,7 @@ AICTRLPlugin.prototype = {
             var contract = null;
             try {
                 contract = self.NormalizeLLMContractAliases(self.ContractFromGenerativeModelOptions(workspace));
+                if (!self.IsValidLLMContract(contract)) throw new Error("Installed LLM contract is incomplete");
             } catch (e) {
                 return fetch('/cinter.models.list', {
                     method: 'POST',
@@ -3280,6 +3281,8 @@ AICTRLPlugin.prototype = {
     BuildNormalizedTextActionURLAsync: function (workspace, endpoint, prompt) {
         return this.BuildLLMContractParamsAsync(workspace).then(function (params) {
             params.set("prompt", String(prompt || ""));
+            params.set("llm_output_kind", endpoint === "/title" ? "title" : "prompt");
+            params.set("llm_max_tokens", endpoint === "/title" ? "24" : "64");
             return workspace.viewerServiceBase + endpoint + "?" + params.toString();
         });
     },
@@ -3292,7 +3295,11 @@ AICTRLPlugin.prototype = {
             credentials: "same-origin"
         }).then(function (response) {
             if (!response.ok) {
-                throw new Error("HTTP " + response.status + " from " + url);
+                return response.text().then(function (body) {
+                    var detail = body;
+                    try { detail = JSON.parse(body).error || body; } catch (_) { }
+                    throw new Error("HTTP " + response.status + ": " + String(detail || response.statusText).slice(0, 400));
+                });
             }
             return response.text();
         });
@@ -3335,6 +3342,9 @@ AICTRLPlugin.prototype = {
                 response = response.slice(1, -1).trim();
             }
 
+            if (!response || response.length > 350 || response.split(/\s+/).length > 60 || /[\r\n•]|\b(?:please write|use only|output only|image prompt for|i understand)\b/i.test(response)) {
+                throw new Error("The model returned instructions instead of a usable image prompt. Choose an instruction-tuned text model.");
+            }
             console.log("AICTRL GenerateRandomPrompt Result: " + response);
             if (!workspace.setRenderedControlValue("prompt", response)) {
                 var legacyPrompt = gDoc.getElementById("prompt-textarea-input");
@@ -3368,6 +3378,10 @@ AICTRLPlugin.prototype = {
         var prompt = promptField ? promptField.value : "";
         var gDoc = document;
 
+        if (!String(prompt).trim()) {
+            workspace.gCinter.UpdateStatusBar("Enter or generate an image prompt before generating a title.");
+            return false;
+        }
         console.log("AICTRL GenerateTitle from " + prompt);
 
         this.BuildNormalizedTextActionURLAsync(workspace, "/title", prompt).then(function (url) {
@@ -3378,6 +3392,9 @@ AICTRLPlugin.prototype = {
                 response = response.slice(1, -1).trim();
             }
 
+            if (!response || response.length > 70 || response.split(/\s+/).length > 5 || /[\r\n•]|\b(?:i understand|please|here is)\b/i.test(response)) {
+                throw new Error("The model did not return a short artwork title.");
+            }
             console.log("AICTRL Generated title: " + response);
             if (!workspace.setRenderedControlValue("title", response)) {
                 var legacyTitle = gDoc.getElementById("title-descriptor");

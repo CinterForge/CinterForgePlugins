@@ -25,6 +25,114 @@ MOD = "INSTALL-Mod-amd-realesrgan-x4plus"
 
 
 class SvgProductPipelineTest(unittest.TestCase):
+    def test_content_pack_gallery_reuses_assembled_assets_and_csv_names(self):
+        from assets import build_content_packs as content
+        from runtime.assets.asset_migration_commands import generate_content_pack_galleries
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            vendor = root / 'vendor'
+            vendor.mkdir()
+            for filename in ('babylon.js', 'babylonjs.loaders.min.js'):
+                (vendor / filename).write_text('// test fixture')
+            assets = root / 'Assets'
+            assets.mkdir()
+            csv_path = assets / 'ContentPacks.csv'
+            csv_path.write_text('Pack Name\nNew Pack\nNew Pack\nOther Pack\nUnassigned\n')
+            counts = content.pack_counts(csv_path)
+            self.assertEqual(counts, {'New Pack': 2, 'Other Pack': 1})
+            for name in (*counts, 'Unassigned'):
+                art = assets / 'ContentPacks' / name
+                art.mkdir(parents=True)
+                (art / 'thumbnail.png').write_bytes(b'thumbnail')
+                (art / 'banner.png').write_bytes(b'banner')
+                folder = assets / 'MCAddons' / name
+                folder.mkdir(parents=True)
+                (folder / (name + '.mcaddon')).write_bytes(b'existing addon fixture')
+                asset = folder / 'example'
+                asset.mkdir()
+                (asset / 'example.png').write_bytes(b'thumbnail')
+                (asset / 'model.gltf').write_text('{"asset":{"version":"2.0"}}')
+                (asset / 'asset.json').write_text(json.dumps({'command_name':'example', 'preview_model':'model.gltf','category':'object'}))
+            result = generate_content_pack_galleries(assets, vendor, pack_names=counts)
+            self.assertEqual((result['packs'], result['assets']), (2, 2))
+            index = assets / 'MCAddons/New Pack/index.html'
+            self.assertIn('Other%20Pack/index.html', index.read_text())
+            self.assertNotIn('Unassigned/index.html', index.read_text())
+            timestamp = index.stat().st_mtime_ns
+            generate_content_pack_galleries(assets, vendor, pack_names=counts)
+            self.assertEqual(index.stat().st_mtime_ns, timestamp)
+            self.assertEqual((assets / 'MCAddons/New Pack/New Pack.mcaddon').read_bytes(), b'existing addon fixture')
+            (assets / 'MCAddons/Other Pack/Other Pack.mcaddon').unlink()
+            result = generate_content_pack_galleries(assets, vendor, pack_names=counts)
+            self.assertEqual(result['missing_addons'], ['Other Pack'])
+            self.assertEqual((result['packs'], result['assets']), (2, 2))
+            page = (assets / 'MCAddons/Other Pack/index.html').read_text()
+            self.assertIn('"mcaddon": ""', page)
+            self.assertIn('Minecraft Pack not built', page)
+            self.assertIn('"name": "example"', page)
+            result = generate_content_pack_galleries(assets, vendor, pack_names=['Moves & Actions'])
+            self.assertEqual(result['missing_addons'], ['Moves & Actions'])
+            self.assertEqual(result['assets'], 0)
+            self.assertTrue((assets / 'MCAddons/Moves & Actions/index.html').is_file())
+            self.assertFalse((assets / 'MCAddons/Moves & Actions/Moves & Actions.mcaddon').exists())
+            with self.assertRaisesRegex(ValueError, 'Invalid Content Pack name'):
+                generate_content_pack_galleries(assets, vendor, pack_names=['../Escape'])
+
+    def test_content_pack_build_without_minecraft_export(self):
+        from assets import build_content_packs as content
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            builds = root / 'Builds'
+            template = builds / 'Templates/SVG/PACk-CONTENT-Template.svg'
+            template.parent.mkdir(parents=True)
+            template.write_text('<svg/>')
+            native = root / 'CinterForge'
+            assets = native / 'Assets'
+            art = assets / 'ContentPacks/Moves & Actions'
+            art.mkdir(parents=True)
+            (assets / 'ContentPacks.csv').write_text('Pack Name\nMoves & Actions\n')
+            (art / 'thumbnail.png').write_bytes(b'authored artwork')
+            def fake_render(template, thumb, output, name, count, previous_uci):
+                output.write_bytes(b'test Card')
+                return 'test-uci'
+            with patch('runtime.CinterForgePaths.application_root', return_value=native), patch.dict('os.environ', {}), patch.object(content, 'render_card', side_effect=fake_render) as render:
+                rows = content.build(builds)
+                self.assertEqual(render.call_count, 1)
+                self.assertFalse(rows[0]['minecraft_available'])
+                folder = assets / 'MCAddons/Moves & Actions'
+                self.assertTrue((folder / 'ContentPack.jpg').is_file())
+                self.assertTrue((folder / 'index.html').is_file())
+                self.assertFalse((folder / 'Moves & Actions.mcaddon').exists())
+                content.build(builds)
+                self.assertEqual(render.call_count, 1)
+                (folder / 'Moves & Actions.mcaddon').write_bytes(b'assembled output')
+                rows = content.build(builds)
+                self.assertTrue(rows[0]['minecraft_available'])
+                self.assertEqual(render.call_count, 1)
+                self.assertIn('"mcaddon": "Moves & Actions.mcaddon"', (folder / 'index.html').read_text())
+
+    def test_content_pack_build_requires_native_assets_not_builds(self):
+        from assets import build_content_packs as content
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            builds = root / 'Builds'
+            (builds / 'Assets').mkdir(parents=True)
+            native = root / 'CinterForge'
+            with patch('runtime.CinterForgePaths.application_root', return_value=native), patch.dict('os.environ', {}):
+                with self.assertRaisesRegex(FileNotFoundError, 'native Assets') as caught:
+                    content.build(builds)
+            self.assertIn(str(native / 'Assets'), str(caught.exception))
+            self.assertFalse(native.exists())
+
+    def test_content_pack_names_reject_unsafe_paths(self):
+        from assets import build_content_packs as content
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'packs.csv'
+            path.write_text('Pack Name\n../Escape\n')
+            with self.assertRaisesRegex(ValueError, 'Invalid published pack name'):
+                content.pack_counts(path)
+
+
     def test_svg_runtime_payload_resolves_authored_family_and_rag(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -37,6 +145,10 @@ class SvgProductPipelineTest(unittest.TestCase):
                 self.assertIn("AICTRL-Full.js", gold)
                 self.assertIn('RegisterCinterForgePlugin("AICTRL-Full-Gold"',
                               gold["AICTRL-Full.js"].read_text())
+                food = producer._svg_template_runtime_members(WORKSPACE, "EXPERIENCE-TCG-Food")
+                self.assertIn("EXPERIENCE-TCG.js", food)
+                self.assertIn('RegisterCinterForgePlugin("EXPERIENCE-TCG"',
+                              food["EXPERIENCE-TCG.js"].read_text())
                 cinter = producer._svg_template_runtime_members(WORKSPACE, "CONV-CINTER")
                 self.assertIn("CONV-CINTER.js", cinter)
                 self.assertEqual(cinter["RAG/faq.json"], rag / "faq.json")

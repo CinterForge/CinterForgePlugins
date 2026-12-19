@@ -1326,9 +1326,8 @@ def _svg_template_runtime_members(repo_root: Path, name: str) -> dict[str, Path]
     the separate installer reference contract.
     """
     members: dict[str, Path] = {}
-    from cf.io.CinterPluginScripts import ALIASES
-    stem = ALIASES.get(name, name)
-    while stem:
+    from cf.io.CinterPluginScripts import host_script_stems
+    for stem in host_script_stems(name):
         script = _assistant_owned_file(repo_root, stem + ".js")
         if script is not None:
             members[script.name] = script
@@ -1337,7 +1336,6 @@ def _svg_template_runtime_members(repo_root: Path, name: str) -> dict[str, Path]
                 if companion.is_file():
                     members[companion.name] = companion
             break
-        stem = stem.rpartition("-")[0]
     # The existing AI Control and Cinter workspaces require these plugins.
     if (name == "CONV-CINTER" or name.startswith("AICTRL-Full")) and not any(
         member.endswith(".js") for member in members

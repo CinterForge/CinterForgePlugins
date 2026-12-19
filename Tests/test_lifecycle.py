@@ -214,6 +214,33 @@ class PluginsLifecycleTests(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps(data))
 
+    def test_current_workspace_installers_are_independent_of_store_bundles(self):
+        from pipeline import payloads
+        names = ('Code', 'Publisher', 'Voxel', 'Media', 'Vault', 'Identifire')
+        owner = Path(__file__).resolve().parents[1]
+        svg = self.builds / 'Templates/SVG'
+        output = self.builds / 'Templates/Output'
+        svg.mkdir(parents=True, exist_ok=True)
+        output.mkdir(parents=True, exist_ok=True)
+        for name in (*names, 'Lagomorph1'):
+            template = 'INSTALL-WebApp-' + ('CinterForge' + name if name in names else name)
+            (svg / (template + '.svg')).write_text('<svg/>')
+            (output / (template + '.jpg')).write_bytes(b'\xff\xd8\xfffixture')
+        with mock.patch.object(payloads.model_pipeline, 'entries', return_value=[]), \
+             mock.patch.object(payloads, 'converter_sources', return_value={}):
+            inventory = payloads.inventory(owner, self.builds)
+            features = {row['sku']: row for row in inventory['installers']
+                        if row['payload_kind'] == 'feature'}
+            self.assertEqual(set(features), {'CinterForge' + name for name in names})
+            self.assertTrue(all(row['entitlement_required'] and not row['payload_files']
+                                for row in features.values()))
+            self.assertEqual(next(row for row in inventory['installers']
+                                  if row['template_id'] == 'INSTALL-WebApp-Lagomorph1')['availability'],
+                             'coming_soon')
+            (svg / 'INSTALL-WebApp-CinterForgeMedia.svg').unlink()
+            with self.assertRaisesRegex(RuntimeError, 'Missing authored feature installer Cards:.*CinterForgeMedia'):
+                payloads.inventory(owner, self.builds)
+
     def test_prepared_database_and_direct_model_publication(self):
         from pipeline import payloads, publish
         import sqlite3
@@ -251,7 +278,9 @@ class PluginsLifecycleTests(unittest.TestCase):
         result = payloads.stage(owner, self.builds)
         self.assertEqual(len(result['databases']), 9)
         self.assertEqual(len(result['models']), 7)
-        self.assertEqual(sum(row['payload_kind'] == 'feature' for row in result['installers']), 7)
+        self.assertEqual({row['sku'] for row in result['installers'] if row['payload_kind'] == 'feature'},
+                         {'CinterForgeCode', 'CinterForgePublisher', 'CinterForgeVoxel',
+                          'CinterForgeMedia', 'CinterForgeVault', 'CinterForgeIdentifire'})
         self.assertTrue(all(not row['payload_files'] for row in result['installers'] if row['payload_kind'] == 'feature'))
         payloads.test(owner, self.builds)
         r2, objects = self.fake_publish_transport()
@@ -345,10 +374,19 @@ class PluginsLifecycleTests(unittest.TestCase):
         installer.parent.mkdir(parents=True, exist_ok=True)
         installer.write_text(json.dumps({'files': [], 'installers': [], 'models': {},
                                         'databases': {}, 'models_without_artwork': []}))
+        # Preserve explicit Story-to-Pack relationships in the portable Catalog.
+        canonical_path = self.builds / 'Intermediates/Packs/manifest.json'
+        canonical = json.loads(canonical_path.read_text())
+        relationship = {'kind': 'interactive-fiction-story-pack',
+                        'story_id': 'STORY-Lets-All-Go-to-the-Lobby',
+                        'source': 'Projects/STORY-Lets-All-Go-to-the-Lobby/Play'}
+        canonical['packs'][0]['card_references'] = [relationship]
+        canonical_path.write_text(json.dumps(canonical))
         destination = self.builds / 'Intermediates/Dev/plugins_local.json'
         with mock.patch.object(publish, '_transport', side_effect=AssertionError('network')):
             manifest = publish.local_catalog(self.repo, self.builds, destination)
         self.assertTrue(manifest['local_development'])
+        self.assertEqual(manifest['catalog']['collection'][0]['card_references'], [relationship])
         self.assertEqual(json.loads(destination.read_text()), manifest)
         self.assertEqual({row['path'] for row in manifest['files']}, {
             'Packs/PACK-Test.jpg', 'Catalog/Packs/PACK-Test.jpg',
@@ -859,7 +897,7 @@ class OwnerCutoverTest(unittest.TestCase):
     def test_build_calls_canonical_asset_owner_once_without_nested_setup(self):
         production = load_production()
         tasks = production.plan('build', WORKSPACE / 'Builds')
-        self.assertEqual([task['name'] for task in tasks], ['database-products', 'if-project-products', 'card-and-pack-assets'])
+        self.assertEqual([task['name'] for task in tasks], ['database-products', 'if-project-products', 'card-and-pack-assets', 'content-pack-galleries'])
         self.assertEqual(tasks[0]['owner'], 'CinterForgeConverter')
         tasks = tasks[1:]
         self.assertEqual(tasks[0]['runtime'], 'Server RuntimeEnv')
@@ -869,6 +907,16 @@ class OwnerCutoverTest(unittest.TestCase):
         self.assertIn('--skip-rags', tasks[0]['command'])
         self.assertNotIn('--skip-packs', tasks[0]['command'])
         self.assertNotIn('--skip-mods', tasks[0]['command'])
+
+    def test_stale_server_receipt_blocks_before_database_build(self):
+        production = load_production()
+        with tempfile.TemporaryDirectory() as tmp:
+            builds = Path(tmp)
+            with mock.patch.object(production, 'card_runtime', side_effect=RuntimeError('Stale Server Test receipt')), \
+                 mock.patch.object(production.subprocess, 'run') as host:
+                with self.assertRaisesRegex(RuntimeError, 'Stale Server Test receipt'):
+                    production.execute('build', builds)
+                host.assert_not_called()
 
     def test_if_project_failure_stops_card_build_and_cleans_runtime(self):
         production = load_production()
@@ -885,7 +933,7 @@ class OwnerCutoverTest(unittest.TestCase):
                 self.assertEqual(run.call_args.args[1].name, 'build_projects.py')
                 self.assertFalse(extract.call_args.args[1].exists())
                 report = json.loads((builds / 'Intermediates/Plugins/OwnerCutover/build.json').read_text())
-                self.assertEqual(report['remaining'], ['card-and-pack-assets'])
+                self.assertEqual(report['remaining'], ['card-and-pack-assets', 'content-pack-galleries'])
 
     def test_if_project_build_and_cards_share_one_runtime(self):
         production = load_production()
@@ -900,8 +948,8 @@ class OwnerCutoverTest(unittest.TestCase):
                 self.assertTrue(result['ok'])
                 self.assertEqual(extract.call_count, 1)
                 self.assertEqual([call.args[1].name for call in run.call_args_list],
-                                 ['build_projects.py', 'generate_build_assets.py'])
-                self.assertEqual(run.call_args_list[0].args[0], run.call_args_list[1].args[0])
+                                 ['build_projects.py', 'generate_build_assets.py', 'build_content_packs.py'])
+                self.assertTrue(all(call.args[0] == run.call_args_list[0].args[0] for call in run.call_args_list))
                 self.assertFalse(extract.call_args.args[1].exists())
 
     def test_runtime_cleanup_removes_late_macos_metadata(self):

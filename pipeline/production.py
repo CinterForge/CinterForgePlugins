@@ -51,6 +51,7 @@ GRAPH: dict[str, tuple[tuple[str, str, tuple[str, ...]], ...]] = {
         # RAG production belongs to Setup, not a nested Build subprocess.
         ('card-and-pack-assets', 'pipeline/build/assets/generate_build_assets.py',
          ('--repo-root', '{workspace}', '--skip-rags')),
+        ('content-pack-galleries', 'pipeline/build/assets/build_content_packs.py', ('--builds', '{builds}')),
     ),
     'stage': (
         ('if-project-stage', 'Tools/InteractiveFiction/build_projects.py', ('stage', '--builds', '{builds}')),
@@ -92,7 +93,7 @@ def plan(phase: str, builds: Path, topics: tuple[str, ...] = ()) -> list[dict]:
             argv.extend(['--topics', *topics])
         executable = 'bash' if source.suffix == '.sh' else sys.executable
         runtime = ('Server CinterEnv' if name in {'assistant-source', 'template-source', 'acquisition', 'assistant-rags', 'topic-rags'}
-                   else 'Server RuntimeEnv' if name == 'card-and-pack-assets' or name.startswith('if-project-') else 'host')
+                   else 'Server RuntimeEnv' if name in {'card-and-pack-assets', 'content-pack-galleries'} or name.startswith('if-project-') else 'host')
         result.append({'name': name, 'source': relative, 'owner': 'CinterForgeConverter' if name.startswith('database-') else 'CinterForgePlugins',
                        'phase': phase, 'exists': source.is_file(), 'runtime': runtime,
                        'command': [executable, str(source), *argv]})
@@ -121,9 +122,20 @@ def card_runtime(builds: Path, profile: str = "RuntimeEnv") -> tuple[Path, str]:
     expected = {'schema': 'cinterforge.python-environment.test.v1', 'version': '0.1.0',
                 'profile': profile, 'platform': target, 'arch': arch,
                 'archive_sha256': digest, 'bytes': archive.stat().st_size, 'result': 'pass'}
-    if not local_dev and (any(receipt.get(key) != value for key, value in expected.items()) or
-            'bundled Cairo SVG' not in receipt.get('passed_probes', [])):
-        raise RuntimeError(f'Server {profile} Cairo Test receipt does not match archive: {receipt_path}')
+    if not local_dev:
+        mismatches = [key for key, value in expected.items() if receipt.get(key) != value]
+        if 'bundled Cairo SVG' not in receipt.get('passed_probes', []):
+            mismatches.append('passed_probes (bundled Cairo SVG)')
+        if mismatches:
+            owner = WORKSPACE / 'CinterForgeServer'
+            target_args = f'runtimeenv {target}' if profile == 'RuntimeEnv' else target
+            raise RuntimeError(f'Server {profile} Cairo Test receipt does not match archive: {receipt_path}\n'
+                               f'  Mismatched fields: {", ".join(mismatches)}\n'
+                               f'  Archive SHA-256: {digest}\n'
+                               f'  Receipt SHA-256: {receipt.get("archive_sha256")}\n'
+                               f'  Terminal dev may have refreshed Stage without running Server Test.\n'
+                               f'  Run from {owner}: ./Cinter test {target_args}\n'
+                               '  Then rerun Plugins; do not edit or bypass the receipt.')
     with zipfile.ZipFile(archive) as bundle:
         manifest = json.loads(bundle.read('manifest.json'))
         entrypoint = ('python/python.exe' if target == 'win' else 'python/bin/cinter-python')
@@ -272,6 +284,12 @@ def execute(phase: str, builds: Path, topics: tuple[str, ...] = ()) -> dict:
     with ExitStack() as stack:
         session = None
         setup_session = None
+        # Validate Server ownership before running any host/database producer.
+        # Keep the verified session for all producers in this phase.
+        if any(task['runtime'] == 'Server RuntimeEnv' for task in tasks):
+            session = stack.enter_context(_runtime_session(builds))
+        if any(task['runtime'] == 'Server CinterEnv' for task in tasks):
+            setup_session = stack.enter_context(_runtime_session(builds, 'CinterEnv'))
         for task in tasks:
             if not task['exists']:
                 print(f"[Plugins {phase}][FATAL] Missing producer source: {REPO / task['source']}", file=sys.stderr, flush=True)

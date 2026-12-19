@@ -154,7 +154,7 @@ def _native_catalog(builds: Path, installer_products: dict) -> dict:
               'Type', 'Number', 'Publish Date', 'built_in', 'included', 'template_id',
               'pack_card_template', 'schema', 'payload_policy', 'download_size',
               'download_size_bytes', 'pack_size_bytes', 'size_bytes', 'category', 'tags',
-              'contents', 'bound_dlcs', 'installer')
+              'contents', 'bound_dlcs', 'installer', 'card_references')
     def portable(value):
         if isinstance(value, dict):
             return {key: portable(item) for key, item in value.items()

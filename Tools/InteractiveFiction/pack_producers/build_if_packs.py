@@ -504,6 +504,9 @@ def build(repo_root:Path,target_story:str|None=None)->dict:
             shell=temp/(sid+'-TerminalShell')
             terminal_play.create_shell(shell,ifp,product,project_story,row)
             pack_metadata={'schema':SCHEMA,'kind':'playable-pack','presentation':'terminal','story_id':sid,'entry':'index.html'}
+            for key in ('title', 'description', 'author', 'version'):
+                if isinstance(row.get(key), (str, int)) and row[key]:
+                    pack_metadata[key] = str(row[key])
             if row.get('source_candidate'):
                 pack_metadata.update(interpreter='glulxe',source_candidate=row['source_candidate'])
             manifest=json.dumps(pack_metadata,indent=2,sort_keys=True)+'\n'

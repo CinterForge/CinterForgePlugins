@@ -23,9 +23,11 @@ from pipeline.build.models import model_pipeline
 SCHEMA = 'cinterforge.plugins.installer-products.v1'
 MANIFEST = 'Packs/Manifest/installer_products.json'
 TEST = 'Packs/Manifest/installer_products.test.json'
+# Only individual workspace installer Cards belong to this inventory. Persona
+# Packs and the Studio Collection are commerce products, not WebApp installers.
 FEATURES = {
-    'CinterForgeCode', 'CinterForgeConverter', 'CinterForgePublisher', 'CinterForgeVoxel',
-    'CinterForgeDesignerBundle', 'CinterForgeDeveloperBundle', 'CinterForgeUltimate',
+    'CinterForgeCode', 'CinterForgePublisher', 'CinterForgeVoxel',
+    'CinterForgeMedia', 'CinterForgeVault', 'CinterForgeIdentifire',
 }
 
 
