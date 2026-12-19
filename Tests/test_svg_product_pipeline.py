@@ -101,6 +101,72 @@ class SvgProductPipelineTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'case-conflicting or duplicate'):
                 content.content_template(builds)
 
+    def test_generated_template_case_rename_is_rebuilt_before_pruning(self):
+        # Exercise actual generator/cache/prune/validation logic while doubling
+        # the renderer and EXIF writer; simulate case-insensitive path lookup
+        # even when the test host uses a case-sensitive volume.
+        import types
+        from unittest.mock import MagicMock
+        old, new = "PACk-CONTENT-Template", "PACK-CONTENT-Template"
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            svg = root / "Templates/SVG/Content" / (old + ".svg")
+            svg.parent.mkdir(parents=True)
+            svg.write_text('<svg xmlns="http://www.w3.org/2000/svg"/>')
+            io = types.ModuleType("cf.io.CinterFileIO")
+            io.infer_template_plugin_metadata = lambda *args: dict(pluginType="template", cardType="PACK", kind="template", workspaceRoles=[], aliases=[])
+            io.cinterforge_safe_uci_identifier = lambda name, size: name[:size]
+            uci = types.ModuleType("cf.io.CinterUCI")
+            uci.UCI = MagicMock()
+            uci.UCI.return_value.getCardUCIString.return_value = "test-uci"
+            def write_card(jpeg, metadata, artwork, payload):
+                with zipfile.ZipFile(payload) as archive:
+                    Path(jpeg).write_bytes(json.dumps({"metadata": json.loads(metadata), "members": archive.namelist()}).encode())
+            uci.writeEXIF = write_card
+            def render_face(source, target):
+                target.write_bytes(b"fixture")
+            with patch.dict(sys.modules, {"cf.io.CinterFileIO": io, "cf.io.CinterUCI": uci}), \
+                 patch.object(producer, "builds_root", return_value=root), \
+                 patch.object(producer, "_svg_template_runtime_members", return_value={}), \
+                 patch("pipeline.payloads.template_payload_reference", return_value=None), \
+                 patch.object(producer, "_render_svg_card_face", side_effect=render_face) as render:
+                producer.generate_template_cards(WORKSPACE)
+                interim = svg.with_name("rename.svg")
+                svg.rename(interim)
+                canonical = svg.with_name(new + ".svg")
+                interim.rename(canonical)
+                # Make old cached files addressable by the new spelling, as
+                # on APFS. Directory enumeration still returns actual names.
+                real_is_file, real_open = Path.is_file, Path.open
+                def actual(path):
+                    if path.stem == new and path.suffix in (".jpg", ".sha256"):
+                        legacy = path.with_name(old + path.suffix)
+                        if real_is_file(legacy) and not any(p.name == path.name for p in path.parent.iterdir()):
+                            return legacy
+                    return path
+                with patch.object(Path, "is_file", lambda path: real_is_file(actual(path))), \
+                     patch.object(Path, "open", lambda path, *args, **kwargs: real_open(actual(path), *args, **kwargs)):
+                    producer.generate_template_cards(WORKSPACE)
+                self.assertEqual(render.call_count, 2)
+                for folder in (root / "Templates/Output", root / "Templates/Installers"):
+                    self.assertEqual({p.name for p in folder.iterdir()}, {new + ".jpg"})
+                    card = json.loads((folder / (new + ".jpg")).read_text())
+                    self.assertEqual(card["metadata"]["template_id"], new)
+                    self.assertEqual(card["members"], [new + ".svg"])
+                dirty = root / "Intermediates/Dirty/Templates"
+                self.assertEqual({p.name for p in dirty.iterdir()}, {new + ".sha256"})
+                producer.validate_canonical_svg_templates(WORKSPACE)
+                producer.generate_template_cards(WORKSPACE)
+                self.assertEqual(render.call_count, 2)
+                # A mis-cased installer alone is repaired without rerendering.
+                installer = root / "Templates/Installers" / (new + ".jpg")
+                interim = installer.with_name("rename.jpg")
+                installer.rename(interim)
+                interim.rename(installer.with_name(old + ".jpg"))
+                producer.generate_template_cards(WORKSPACE)
+                self.assertEqual(render.call_count, 2)
+                producer.validate_canonical_svg_templates(WORKSPACE)
+
     def test_content_pack_build_without_minecraft_export(self):
         from assets import build_content_packs as content
         with tempfile.TemporaryDirectory() as temp:

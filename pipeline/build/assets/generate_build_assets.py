@@ -1085,6 +1085,26 @@ def _unique_output_path(root: Path, stem: str, suffix: str, used_names: set[str]
     return root / candidate
 
 
+def _exact_generated_file(path: Path) -> bool:
+    """A case-insensitive lookup is not proof of the authored filename."""
+    return path.parent.is_dir() and any(
+        child.name == path.name and child.is_file() for child in path.parent.iterdir()
+    )
+
+
+def _remove_generated_case_aliases(path: Path) -> None:
+    """Remove only obsolete spellings of this producer-owned generated file.
+
+    Do this immediately before installing a completed replacement: replacing
+    an existing case-insensitive alias need not update its directory spelling.
+    Never use this on authored sources.
+    """
+    for child in path.parent.iterdir():
+        if child.name != path.name and child.name.casefold() == path.name.casefold() and child.is_file():
+            child.unlink()
+            log(f"removed obsolete generated filename spelling {child}")
+
+
 def _prune_generated_files(root: Path, keep_paths: list[Path], suffixes: tuple[str, ...]) -> None:
     """Remove stale generated files from a build-output folder.
 
@@ -1449,14 +1469,15 @@ def generate_template_cards(repo_root: Path, *, only_templates: set[str] | None 
                     runtime_fingerprint.update(_sha256_file(member_path).encode("ascii"))
                 fingerprint = hashlib.sha256((fingerprint + ":runtime-payload-v1:" +
                                               runtime_fingerprint.hexdigest()).encode("ascii")).hexdigest()
-            previous = fingerprint_path.read_text(encoding="utf-8").strip() if fingerprint_path.is_file() else ""
-            if name.casefold() not in forced_keys and output.is_file() and previous == fingerprint:
-                if not installer.is_file() or _sha256_file(installer) != _sha256_file(output):
+            previous = fingerprint_path.read_text(encoding="utf-8").strip() if _exact_generated_file(fingerprint_path) else ""
+            if name.casefold() not in forced_keys and _exact_generated_file(output) and previous == fingerprint:
+                if not _exact_generated_file(installer) or _sha256_file(installer) != _sha256_file(output):
                     # Legacy consumers retain the Installer path, not an empty Card.
                     candidate = fingerprint_dir / (name + ".installer-next.jpg")
                     try:
                         candidate.unlink(missing_ok=True)
                         os.link(output, candidate)
+                        _remove_generated_case_aliases(installer)
                         os.replace(candidate, installer)
                     finally:
                         candidate.unlink(missing_ok=True)
@@ -1516,12 +1537,15 @@ def generate_template_cards(repo_root: Path, *, only_templates: set[str] | None 
                     if reference is not None:
                         archive.writestr(member, reference_bytes)
                 writeEXIF(str(jpeg), json.dumps(metadata, ensure_ascii=False), "", str(payload_zip))
+                _remove_generated_case_aliases(output)
                 os.replace(jpeg, output)
                 face = work_dir / "Installer.jpg"
                 os.link(output, face)
+                _remove_generated_case_aliases(installer)
                 os.replace(face, installer)
             if name == "CONV-CINTER":
                 _cinter_card_report(repo_root, model, output, "generated")
+            _remove_generated_case_aliases(fingerprint_path)
             fingerprint_path.write_text(fingerprint + "\n", encoding="utf-8")
             record["status"] = "generated"
             record["bytes"] = output.stat().st_size
@@ -4023,7 +4047,8 @@ def validate_canonical_svg_templates(repo_root: Path) -> Path:
     log(f"canonical SVG validation: status={report['status']} svgs={len(sources)} "
         f"outputs={len(outputs)} missing={len(missing)} unmatched={len(extras)} report={report_path}")
     if missing or extras:
-        fail(f"Canonical JPEG inventory differs: missing={len(missing)} obsolete={len(extras)}; see {report_path}")
+        fail(f"Canonical JPEG inventory differs: missing={len(missing)} obsolete={len(extras)}; "
+             f"missing paths={missing}; obsolete paths={extras}; see {report_path}")
     return report_path
 
 
