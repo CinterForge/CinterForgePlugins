@@ -1,0 +1,560 @@
+{
+  "schema": "cinterforge.template-ownership.v1",
+  "templates": {
+    "AICTRL-Full": {
+      "availability": "authored_pack",
+      "kind": "pack_member",
+      "owner": "PACK-FORGE-AI-Control-Card"
+    },
+    "AICTRL-Full-Gold": {
+      "availability": "authored_pack",
+      "kind": "pack_member",
+      "owner": "PACK-FORGE-AI-Control-Card"
+    },
+    "AICTRL-Full-Purple": {
+      "availability": "authored_pack",
+      "kind": "pack_member",
+      "owner": "PACK-FORGE-AI-Control-Card"
+    },
+    "AICTRL-Full-Red": {
+      "availability": "authored_pack",
+      "kind": "pack_member",
+      "owner": "PACK-FORGE-AI-Control-Card"
+    },
+    "AICTRL-Full-Silver": {
+      "availability": "authored_pack",
+      "kind": "pack_member",
+      "owner": "PACK-FORGE-AI-Control-Card"
+    },
+    "AICTRL-Full-Yellow": {
+      "availability": "authored_pack",
+      "kind": "pack_member",
+      "owner": "PACK-FORGE-AI-Control-Card"
+    },
+    "COLLECTION-Lagomorph-1": {
+      "availability": "catalog_only_unavailable",
+      "kind": "pack_face",
+      "owner": "PACK-COLLECTION-Lagomorph-1"
+    },
+    "CONV-AGATHA": {
+      "availability": "authored_pack",
+      "kind": "pack_member",
+      "owner": "PACK-CINTER-Agatha-Assistant"
+    },
+    "CONV-CINTER": {
+      "availability": "authored_pack",
+      "kind": "pack_member",
+      "owner": "PACK-CINTER-Cinter-Assistant"
+    },
+    "CONV-CRAFTMASTER": {
+      "availability": "authored_pack",
+      "kind": "pack_member",
+      "owner": "PACK-FORGE-CraftMaster"
+    },
+    "CONV-LAGOMORPH": {
+      "availability": "deferred_authoring",
+      "kind": "pack_member",
+      "owner": "PACK-COLLECTION-Lagomorph-1"
+    },
+    "CONV-MAGIC": {
+      "availability": "authored_pack",
+      "kind": "pack_member",
+      "owner": "PACK-BREWERY-Magic-The-Gathering-Assistant"
+    },
+    "CONV-POKEMON": {
+      "availability": "authored_pack",
+      "kind": "pack_member",
+      "owner": "PACK-BREWERY-Pokemon-Assistant"
+    },
+    "CONV-REMBRANDT": {
+      "availability": "authored_pack",
+      "kind": "pack_member",
+      "owner": "PACK-FORGE-Creative-Suite"
+    },
+    "CONV-YUGIOH": {
+      "availability": "authored_pack",
+      "kind": "pack_member",
+      "owner": "PACK-BREWERY-YuGiOh-Assistant"
+    },
+    "CRAFTMASTER-World-Black": {
+      "availability": "authored_pack",
+      "kind": "pack_member",
+      "owner": "PACK-FORGE-CraftMaster"
+    },
+    "CRAFTMASTER-World-Blue": {
+      "availability": "authored_pack",
+      "kind": "pack_member",
+      "owner": "PACK-FORGE-CraftMaster"
+    },
+    "CRAFTMASTER-World-Green": {
+      "availability": "authored_pack",
+      "kind": "pack_member",
+      "owner": "PACK-FORGE-CraftMaster"
+    },
+    "CRAFTMASTER-World-Purple": {
+      "availability": "authored_pack",
+      "kind": "pack_member",
+      "owner": "PACK-FORGE-CraftMaster"
+    },
+    "CRAFTMASTER-World-Red": {
+      "availability": "authored_pack",
+      "kind": "pack_member",
+      "owner": "PACK-FORGE-CraftMaster"
+    },
+    "EXPERIENCE-Halloween-Creature": {
+      "availability": "authored_pack",
+      "kind": "pack_member",
+      "owner": "PACK-FORGE-Halloween-Experience-Card"
+    },
+    "EXPERIENCE-Halloween-Food": {
+      "availability": "authored_pack",
+      "kind": "pack_member",
+      "owner": "PACK-FORGE-Halloween-Experience-Card"
+    },
+    "EXPERIENCE-Halloween-Hero": {
+      "availability": "authored_pack",
+      "kind": "pack_member",
+      "owner": "PACK-FORGE-Halloween-Experience-Card"
+    },
+    "EXPERIENCE-Halloween-Item": {
+      "availability": "authored_pack",
+      "kind": "pack_member",
+      "owner": "PACK-FORGE-Halloween-Experience-Card"
+    },
+    "EXPERIENCE-Halloween-Villan": {
+      "availability": "authored_pack",
+      "kind": "pack_member",
+      "owner": "PACK-FORGE-Halloween-Experience-Card"
+    },
+    "EXPERIENCE-IF-Person": {
+      "availability": "required_free_runtime",
+      "kind": "shared_core_pack",
+      "owner": "PACK-CORE-Story-Entities"
+    },
+    "EXPERIENCE-IF-Place": {
+      "availability": "required_free_runtime",
+      "kind": "shared_core_pack",
+      "owner": "PACK-CORE-Story-Entities"
+    },
+    "EXPERIENCE-IF-Story": {
+      "availability": "required_free_runtime",
+      "kind": "shared_core_pack",
+      "owner": "PACK-CORE-Story-Entities"
+    },
+    "EXPERIENCE-IF-Thing": {
+      "availability": "required_free_runtime",
+      "kind": "shared_core_pack",
+      "owner": "PACK-CORE-Story-Entities"
+    },
+    "EXPERIENCE-IF-World": {
+      "availability": "required_free_runtime",
+      "kind": "shared_core_pack",
+      "owner": "PACK-CORE-Story-Entities"
+    },
+    "EXPERIENCE-TCG-Food": {
+      "availability": "authored_pack",
+      "kind": "pack_member",
+      "owner": "PACK-FORGE-TCG-Experience-Card"
+    },
+    "EXPERIENCE-TCG-Item": {
+      "availability": "authored_pack",
+      "kind": "pack_member",
+      "owner": "PACK-FORGE-TCG-Experience-Card"
+    },
+    "EXPERIENCE-TCG-Land": {
+      "availability": "authored_pack",
+      "kind": "pack_member",
+      "owner": "PACK-FORGE-TCG-Experience-Card"
+    },
+    "EXPERIENCE-TCG-Vehicle": {
+      "availability": "authored_pack",
+      "kind": "pack_member",
+      "owner": "PACK-FORGE-TCG-Experience-Card"
+    },
+    "EXPERIENCE-TCG-Warrarior": {
+      "availability": "authored_pack",
+      "kind": "pack_member",
+      "owner": "PACK-FORGE-TCG-Experience-Card"
+    },
+    "INSTALL-App-CinterForgeAudio": {
+      "availability": "catalog_listing",
+      "kind": "installer_listing",
+      "owner": "PACK-INSTALL-App-CinterForgeAudio"
+    },
+    "INSTALL-App-CinterForgeDocument": {
+      "availability": "catalog_listing",
+      "kind": "installer_listing",
+      "owner": "PACK-INSTALL-App-CinterForgeDocument"
+    },
+    "INSTALL-App-CinterForgeImage": {
+      "availability": "catalog_listing",
+      "kind": "installer_listing",
+      "owner": "PACK-INSTALL-App-CinterForgeImage"
+    },
+    "INSTALL-App-CinterForgePaint": {
+      "availability": "catalog_listing",
+      "kind": "installer_listing",
+      "owner": "PACK-INSTALL-App-CinterForgePaint"
+    },
+    "INSTALL-App-CinterForgeVector": {
+      "availability": "catalog_listing",
+      "kind": "installer_listing",
+      "owner": "PACK-INSTALL-App-CinterForgeVector"
+    },
+    "INSTALL-App-CinterforgePhoto": {
+      "availability": "catalog_listing",
+      "kind": "installer_listing",
+      "owner": "PACK-INSTALL-App-CinterforgePhoto"
+    },
+    "INSTALL-App-CinterforgeVideo": {
+      "availability": "catalog_listing",
+      "kind": "installer_listing",
+      "owner": "PACK-INSTALL-App-CinterforgeVideo"
+    },
+    "INSTALL-DB-Heroicons": {
+      "availability": "catalog_listing",
+      "kind": "installer_listing",
+      "owner": "PACK-INSTALL-DB-Heroicons"
+    },
+    "INSTALL-DB-Incompetech": {
+      "availability": "catalog_listing",
+      "kind": "installer_listing",
+      "owner": "PACK-INSTALL-DB-Incompetech"
+    },
+    "INSTALL-DB-Kenney": {
+      "availability": "catalog_listing",
+      "kind": "installer_listing",
+      "owner": "PACK-INSTALL-DB-Kenney"
+    },
+    "INSTALL-DB-Lucide": {
+      "availability": "catalog_listing",
+      "kind": "installer_listing",
+      "owner": "PACK-INSTALL-DB-Lucide"
+    },
+    "INSTALL-DB-Mixamo": {
+      "availability": "catalog_listing",
+      "kind": "installer_listing",
+      "owner": "PACK-INSTALL-DB-Mixamo"
+    },
+    "INSTALL-DB-Objaverse": {
+      "availability": "catalog_listing",
+      "kind": "installer_listing",
+      "owner": "PACK-INSTALL-DB-Objaverse"
+    },
+    "INSTALL-DB-Openclipart": {
+      "availability": "catalog_listing",
+      "kind": "installer_listing",
+      "owner": "PACK-INSTALL-DB-Openclipart"
+    },
+    "INSTALL-DB-PD12M": {
+      "availability": "catalog_listing",
+      "kind": "installer_listing",
+      "owner": "PACK-INSTALL-DB-PD12M"
+    },
+    "INSTALL-DB-PolyHaven": {
+      "availability": "catalog_listing",
+      "kind": "installer_listing",
+      "owner": "PACK-INSTALL-DB-PolyHaven"
+    },
+    "INSTALL-Mod-PleIAs-Pleias-RAG-1b-F16": {
+      "availability": "catalog_listing",
+      "kind": "installer_listing",
+      "owner": "PACK-INSTALL-Mod-PleIAs-Pleias-RAG-1b-F16"
+    },
+    "INSTALL-Mod-PleIAs-Pleias-RAG-1b-Q8_0": {
+      "availability": "catalog_listing",
+      "kind": "installer_listing",
+      "owner": "PACK-INSTALL-Mod-PleIAs-Pleias-RAG-1b-Q8_0"
+    },
+    "INSTALL-Mod-amd-realesrgan-x4plus": {
+      "availability": "catalog_listing",
+      "kind": "installer_listing",
+      "owner": "PACK-INSTALL-Mod-amd-realesrgan-x4plus"
+    },
+    "INSTALL-Mod-brendanddev-Pleias-RAG-1b-Q4_K_M-GGUF": {
+      "availability": "catalog_listing",
+      "kind": "installer_listing",
+      "owner": "PACK-INSTALL-Mod-brendanddev-Pleias-RAG-1b-Q4_K_M-GGUF"
+    },
+    "INSTALL-Mod-depth-anything-Depth-Anything-V2-Small-hf": {
+      "availability": "catalog_listing",
+      "kind": "installer_listing",
+      "owner": "PACK-INSTALL-Mod-depth-anything-Depth-Anything-V2-Small-hf"
+    },
+    "INSTALL-Mod-tomjackson2023-rembg": {
+      "availability": "catalog_listing",
+      "kind": "installer_listing",
+      "owner": "PACK-INSTALL-Mod-tomjackson2023-rembg"
+    },
+    "INSTALL-WebApp-CinterForgeCode": {
+      "availability": "catalog_listing",
+      "kind": "installer_listing",
+      "owner": "PACK-INSTALL-WebApp-CinterForgeCode"
+    },
+    "INSTALL-WebApp-CinterForgeIdentifire": {
+      "availability": "catalog_listing",
+      "kind": "installer_listing",
+      "owner": "PACK-INSTALL-WebApp-CinterForgeIdentifire"
+    },
+    "INSTALL-WebApp-CinterForgeMedia": {
+      "availability": "catalog_listing",
+      "kind": "installer_listing",
+      "owner": "PACK-INSTALL-WebApp-CinterForgeMedia"
+    },
+    "INSTALL-WebApp-CinterForgePublisher": {
+      "availability": "catalog_listing",
+      "kind": "installer_listing",
+      "owner": "PACK-INSTALL-WebApp-CinterForgePublisher"
+    },
+    "INSTALL-WebApp-CinterForgeVault": {
+      "availability": "catalog_listing",
+      "kind": "installer_listing",
+      "owner": "PACK-INSTALL-WebApp-CinterForgeVault"
+    },
+    "INSTALL-WebApp-CinterForgeVoxel": {
+      "availability": "catalog_listing",
+      "kind": "installer_listing",
+      "owner": "PACK-INSTALL-WebApp-CinterForgeVoxel"
+    },
+    "INSTALL-WebApp-Lagomorph1": {
+      "availability": "catalog_listing",
+      "kind": "installer_listing",
+      "owner": "PACK-INSTALL-WebApp-Lagomorph1"
+    },
+    "LAGOMORPH-Food": {
+      "availability": "deferred_authoring",
+      "kind": "pack_member",
+      "owner": "PACK-COLLECTION-Lagomorph-1"
+    },
+    "LAGOMORPH-Item": {
+      "availability": "deferred_authoring",
+      "kind": "pack_member",
+      "owner": "PACK-COLLECTION-Lagomorph-1"
+    },
+    "LAGOMORPH-Land": {
+      "availability": "deferred_authoring",
+      "kind": "pack_member",
+      "owner": "PACK-COLLECTION-Lagomorph-1"
+    },
+    "LAGOMORPH-Vehicle": {
+      "availability": "deferred_authoring",
+      "kind": "pack_member",
+      "owner": "PACK-COLLECTION-Lagomorph-1"
+    },
+    "LAGOMORPH-Warrior": {
+      "availability": "deferred_authoring",
+      "kind": "pack_member",
+      "owner": "PACK-COLLECTION-Lagomorph-1"
+    },
+    "MAKER-CR80": {
+      "availability": "authored_pack",
+      "kind": "pack_member",
+      "owner": "PACK-COLLECTION-Printing-and-Sharing"
+    },
+    "MAKER-Sheet": {
+      "availability": "authored_pack",
+      "kind": "pack_member",
+      "owner": "PACK-COLLECTION-Printing-and-Sharing"
+    },
+    "MAKER-Workshop": {
+      "availability": "authored_pack",
+      "kind": "pack_member",
+      "owner": "PACK-COLLECTION-Printing-and-Sharing"
+    },
+    "PACK-BREWERY-Magic-The-Gathering-Assistant": {
+      "availability": "authored_pack",
+      "kind": "pack_face",
+      "owner": "PACK-BREWERY-Magic-The-Gathering-Assistant"
+    },
+    "PACK-BREWERY-Pokemon-Assistant": {
+      "availability": "authored_pack",
+      "kind": "pack_face",
+      "owner": "PACK-BREWERY-Pokemon-Assistant"
+    },
+    "PACK-BREWERY-YuGiOh-Assistant": {
+      "availability": "authored_pack",
+      "kind": "pack_face",
+      "owner": "PACK-BREWERY-YuGiOh-Assistant"
+    },
+    "PACK-CINTER-AgathaAssistant": {
+      "availability": "authored_pack",
+      "kind": "pack_face",
+      "owner": "PACK-CINTER-Agatha-Assistant"
+    },
+    "PACK-CINTER-Cinter-Assistant": {
+      "availability": "authored_pack",
+      "kind": "pack_face",
+      "owner": "PACK-CINTER-Cinter-Assistant"
+    },
+    "PACK-COLLECTION-Printing-and-Sharing": {
+      "availability": "authored_pack",
+      "kind": "pack_face",
+      "owner": "PACK-COLLECTION-Printing-and-Sharing"
+    },
+    "PACK-CONTENT-Template": {
+      "availability": "producer_only",
+      "kind": "build_time_template",
+      "owner": "Content Pack gallery producer"
+    },
+    "PACK-FORGE-AI-Control-Card": {
+      "availability": "authored_pack",
+      "kind": "pack_face",
+      "owner": "PACK-FORGE-AI-Control-Card"
+    },
+    "PACK-FORGE-CraftMaster-Minecraft": {
+      "availability": "authored_pack",
+      "kind": "pack_face",
+      "owner": "PACK-FORGE-CraftMaster"
+    },
+    "PACK-FORGE-Creative-Suite": {
+      "availability": "authored_pack",
+      "kind": "pack_face",
+      "owner": "PACK-FORGE-Creative-Suite"
+    },
+    "PACK-Halloween-Experience-Card": {
+      "availability": "authored_pack",
+      "kind": "pack_face",
+      "owner": "PACK-FORGE-Halloween-Experience-Card"
+    },
+    "PACK-IDENTIFIRE-Identifire-4921610": {
+      "availability": "authored_pack",
+      "kind": "pack_face",
+      "owner": "PACK-IDENTIFIRE-Identifire"
+    },
+    "PACK-IDENTIFIRE-Magic-The-Gathering": {
+      "availability": "authored_pack",
+      "kind": "pack_face",
+      "owner": "PACK-IDENTIFIRE-Magic-The-Gathering"
+    },
+    "PACK-IDENTIFIRE-Pokemon": {
+      "availability": "authored_pack",
+      "kind": "pack_face",
+      "owner": "PACK-IDENTIFIRE-Pokemon"
+    },
+    "PACK-IDENTIFIRE-YuGiOh": {
+      "availability": "authored_pack",
+      "kind": "pack_face",
+      "owner": "PACK-IDENTIFIRE-YuGiOh"
+    },
+    "PACK-STORY-All-Things-Devours": {
+      "availability": "authored_pack",
+      "kind": "pack_face",
+      "owner": "PACK-STORY-All-Things-Devours"
+    },
+    "PACK-STORY-Candlewood-Manor": {
+      "availability": "catalog_only_unavailable",
+      "kind": "pack_face",
+      "owner": "PACK-STORY-Candlewood-Manor"
+    },
+    "PACK-STORY-Colossal-Cave-Adventure": {
+      "availability": "authored_pack",
+      "kind": "pack_face",
+      "owner": "PACK-STORY-Colossal-Cave-Adventure"
+    },
+    "PACK-STORY-CraftMaster-University": {
+      "availability": "authored_pack",
+      "kind": "pack_face",
+      "owner": "PACK-STORY-CraftMaster-University"
+    },
+    "PACK-STORY-Dracula": {
+      "availability": "authored_pack",
+      "kind": "pack_face",
+      "owner": "PACK-STORY-Dracula"
+    },
+    "PACK-STORY-Frobozz": {
+      "availability": "authored_pack",
+      "kind": "pack_face",
+      "owner": "PACK-STORY-Frobozz"
+    },
+    "PACK-STORY-Lagomorph-2": {
+      "availability": "catalog_only_unavailable",
+      "kind": "pack_face",
+      "owner": "PACK-STORY-Lagomorph-2"
+    },
+    "PACK-STORY-The-Library-of-Horror": {
+      "availability": "authored_pack",
+      "kind": "pack_face",
+      "owner": "PACK-STORY-The-Library-of-Horror"
+    },
+    "PACK-STORY-Welcome-To-The-Lobby": {
+      "availability": "authored_pack",
+      "kind": "pack_face",
+      "owner": "PACK-STORY-Welcome-To-The-Lobby"
+    },
+    "PACK-STORY-Zork-I-The-Great-Underground-Empire": {
+      "availability": "authored_pack",
+      "kind": "pack_face",
+      "owner": "PACK-STORY-Zork-I-The-Great-Underground-Empire"
+    },
+    "PACK-STORY-Zork-II-The-Wizard-of-Frobozz": {
+      "availability": "authored_pack",
+      "kind": "pack_face",
+      "owner": "PACK-STORY-Zork-II-The-Wizard-of-Frobozz"
+    },
+    "PACK-STORY-Zork-III-The-Dungeon-Master": {
+      "availability": "authored_pack",
+      "kind": "pack_face",
+      "owner": "PACK-STORY-Zork-III-The-Dungeon-Master"
+    },
+    "PACK-TCG-Experience-Card": {
+      "availability": "authored_pack",
+      "kind": "pack_face",
+      "owner": "PACK-FORGE-TCG-Experience-Card"
+    },
+    "SOURCE-Timestamp": {
+      "availability": "authored_pack",
+      "kind": "pack_member",
+      "owner": "PACK-CINTER-Cinter-Assistant"
+    },
+    "SOURCE-Timestamp-3D": {
+      "availability": "authored_pack",
+      "kind": "pack_member",
+      "owner": "PACK-CINTER-Cinter-Assistant"
+    },
+    "SOURCE-Timestamp-Archive": {
+      "availability": "authored_pack",
+      "kind": "pack_member",
+      "owner": "PACK-CINTER-Cinter-Assistant"
+    },
+    "SOURCE-Timestamp-Audio": {
+      "availability": "authored_pack",
+      "kind": "pack_member",
+      "owner": "PACK-CINTER-Cinter-Assistant"
+    },
+    "SOURCE-Timestamp-Document": {
+      "availability": "authored_pack",
+      "kind": "pack_member",
+      "owner": "PACK-CINTER-Cinter-Assistant"
+    },
+    "SOURCE-Timestamp-Image": {
+      "availability": "authored_pack",
+      "kind": "pack_member",
+      "owner": "PACK-CINTER-Cinter-Assistant"
+    },
+    "SOURCE-Timestamp-PDF": {
+      "availability": "authored_pack",
+      "kind": "pack_member",
+      "owner": "PACK-CINTER-Cinter-Assistant"
+    },
+    "SOURCE-Timestamp-Video": {
+      "availability": "authored_pack",
+      "kind": "pack_member",
+      "owner": "PACK-CINTER-Cinter-Assistant"
+    },
+    "UCREG-MAGIC": {
+      "availability": "authored_pack",
+      "kind": "pack_member",
+      "owner": "PACK-IDENTIFIRE-Magic-The-Gathering"
+    },
+    "UCREG-POKEMON": {
+      "availability": "authored_pack",
+      "kind": "pack_member",
+      "owner": "PACK-IDENTIFIRE-Pokemon"
+    },
+    "UCREG-YUGIOH": {
+      "availability": "authored_pack",
+      "kind": "pack_member",
+      "owner": "PACK-IDENTIFIRE-YuGiOh"
+    }
+  }
+}

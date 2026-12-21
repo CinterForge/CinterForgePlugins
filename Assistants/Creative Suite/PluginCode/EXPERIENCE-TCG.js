@@ -628,10 +628,108 @@ ExperienceTCGPlugin.prototype = {
         if (remaining.length === assets.length) return false;
         card.metadata.experience_payload_assets = remaining;
         card.json_string = JSON.stringify(card.metadata);
+        if (card._experienceModelBlobs) card._experienceModelBlobs.delete(selectedPath);
         if (workspace && workspace._experienceAssetBlobCache) {
             workspace._experienceAssetBlobCache.delete(selectedPath);
         }
         return true;
+    },
+
+    // A native library model is not a source-image JPEG. Embed the actual
+    // verified GLB using the existing Card payload writer, keyed by asset UCI.
+    LibraryAssetCommand: async function (operation, values) {
+        if (window.CINTERFORGE_DESKTOP_HOST !== true) throw new Error("Native Assets library is unavailable");
+        var response = await fetch("/assets/command", {
+            method: "POST", credentials: "same-origin",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(Object.assign({ operation: operation }, values || {}))
+        });
+        var result = await response.json();
+        if (!response.ok || result.ok !== true) throw new Error(result.error || "Assets library request failed");
+        return result;
+    },
+
+    ListLibraryModels: async function () {
+        var result = await this.LibraryAssetCommand("saved-list");
+        var groups = result.groups || {};
+        var folders = (groups.Objects || []).concat((groups.Animated || {}).Fixed || []);
+        return folders.filter(function (row) {
+            return /^CINTERASST[A-Za-z0-9#_-]{5,90}$/.test(String(row.uci || ""));
+        }).map(function (row) {
+            return { uci: String(row.uci), name: String(row.name || row.uci), category: String(row.category || "") };
+        }).sort(function (a, b) { return a.name.localeCompare(b.name) || a.uci.localeCompare(b.uci); });
+    },
+
+    VerifyLibraryModelBlob: async function (blob, digest, size) {
+        if (!(blob instanceof Blob) || blob.size !== size || size < 12 || size > 128 * 1024 * 1024 || !/^[a-f0-9]{64}$/.test(digest)) {
+            throw new Error("Invalid portable GLB size or digest");
+        }
+        var bytes = await blob.arrayBuffer();
+        var view = new DataView(bytes);
+        if (view.getUint32(0, true) !== 0x46546c67 || view.getUint32(4, true) !== 2 || view.getUint32(8, true) !== bytes.byteLength) {
+            throw new Error("Payload is not a complete GLB v2 model");
+        }
+        var sha = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), function (b) {
+            return b.toString(16).padStart(2, "0");
+        }).join("");
+        if (sha !== digest) throw new Error("Portable GLB SHA-256 mismatch");
+        return blob;
+    },
+
+    AddLibraryModel: async function (workspace, card, uci, stillActive) {
+        if (!card || !card.metadata) throw new Error("No active Experience Card");
+        if (!/^CINTERASST[A-Za-z0-9#_-]{5,90}$/.test(uci)) throw new Error("Select a canonical 3D asset");
+        if (this.GetPayloadAssets(card).some(function (entry) { return entry.id === uci; })) {
+            throw new Error("Asset is already in Payload: " + uci);
+        }
+        var model = (await this.LibraryAssetCommand("experience-model", { uci: uci })).model;
+        if (!model || model.uci !== uci) throw new Error("Assets library returned a different identity");
+        var url = new URL(model.url, window.location.origin);
+        if (url.origin !== window.location.origin || !url.pathname.startsWith("/assets-library/SVG/Assets/") || !url.pathname.toLowerCase().endsWith(".glb")) {
+            throw new Error("Invalid canonical model URL");
+        }
+        if (!Number.isInteger(model.size) || model.size < 12 || model.size > 128 * 1024 * 1024 || !/^[a-f0-9]{64}$/.test(model.sha256)) {
+            throw new Error("Invalid canonical model descriptor");
+        }
+        var response = await fetch(url.href, { credentials: "same-origin", cache: "no-store" });
+        if (!response.ok) throw new Error("Model read failed: HTTP " + response.status);
+        var blob = new Blob([await response.blob()], { type: "model/gltf-binary" });
+        await this.VerifyLibraryModelBlob(blob, model.sha256, model.size);
+        // A card switch, removal or second Add while I/O was pending must not
+        // modify a different draft or replace a model already in the payload.
+        if (!workspace.gCinter || workspace.gCinter.gCurrentControlCard !== card ||
+                (typeof stillActive === "function" && !stillActive())) throw new Error("Active Card changed before model was added");
+        var assets = this.GetPayloadAssets(card);
+        if (assets.some(function (entry) { return entry.id === uci; })) throw new Error("Asset is already in Payload: " + uci);
+        var path = "assets/models/" + uci + ".glb";
+        var entry = { id: uci, name: model.name || uci, path: path, mime: "model/gltf-binary",
+            kind: "model", role: "experience-model", required: true,
+            metadata: Object.assign({}, model.provenance || {}, { asset_uci: uci, sha256: model.sha256,
+                size: model.size, category: model.category || "", source_filename: model.filename || "" }) };
+        // Never persist a machine-specific path or live URL as the payload's
+        // byte source. Keep blobs on this card, not a workspace-global cache.
+        if (!card._experienceModelBlobs) card._experienceModelBlobs = new Map();
+        card._experienceModelBlobs.set(path, blob);
+        card.metadata.experience_payload_assets = assets.concat([entry]);
+        card.json_string = JSON.stringify(card.metadata);
+        return entry;
+    },
+
+    ResolveLibraryModelBlob: async function (card, asset) {
+        var blob = card && card._experienceModelBlobs && card._experienceModelBlobs.get(asset.path);
+        if (!blob) {
+            var embedded = card && card.extra_json_blobs && card.extra_json_blobs.asset_list;
+            var matches = (Array.isArray(embedded) ? embedded : []).filter(function (entry) {
+                return entry.path === asset.path && entry.role === "experience-model" && entry.id === asset.id;
+            });
+            if (matches.length !== 1) throw new Error("Embedded model missing or ambiguous: " + asset.path);
+            blob = matches[0].blob;
+        }
+        // On a reopened Card, the embedded bytes are authoritative, even if
+        // the local library has changed or is offline. No live URL fallback.
+        var meta = asset.metadata || {};
+        if (meta.asset_uci !== asset.id || asset.path !== "assets/models/" + asset.id + ".glb") throw new Error("Invalid portable model identity");
+        return this.VerifyLibraryModelBlob(blob, meta.sha256, meta.size);
     },
 
     AddDataSourceAsset: async function (workspace, card, result) {
@@ -730,7 +828,7 @@ ExperienceTCGPlugin.prototype = {
     },
 
     GetCompatibleEditors: async function (asset) {
-        var name = String(asset.name || asset.path || "asset");
+        var name = String(asset.role === "experience-model" ? asset.path : asset.name || asset.path || "asset");
         var response = await fetch("/creative-suite/api/editors?name=" + encodeURIComponent(name));
         if (!response.ok) throw new Error("Editor discovery failed: HTTP " + response.status);
         var result = await response.json();
@@ -740,14 +838,16 @@ ExperienceTCGPlugin.prototype = {
 
     EditCardAssetIn: async function (asset, editor, workspace) {
         var cached = workspace._experienceAssetBlobCache && workspace._experienceAssetBlobCache.get(asset.path || asset.id);
-        var resolved = cached ? { blob: cached } : await workspace.FetchCardAssetBlob(asset);
+        var resolved = asset.role === "experience-model"
+            ? { blob: await this.ResolveLibraryModelBlob(workspace.gCinter.gCurrentControlCard, asset) }
+            : cached ? { blob: cached } : await workspace.FetchCardAssetBlob(asset);
         if (!resolved || !resolved.blob || !resolved.blob.size) throw new Error("Cannot retrieve asset bytes");
         var response = await fetch("/creative-suite/api/edit-asset", {
             method: "POST",
             headers: {
                 "Content-Type": "application/octet-stream",
                 "X-CinterForge-Editor": editor.name,
-                "X-CinterForge-Filename": String(asset.name || asset.path || "asset").split("/").pop()
+                "X-CinterForge-Filename": String(asset.role === "experience-model" ? asset.path : asset.name || asset.path || "asset").split("/").pop()
             },
             body: resolved.blob
         });
@@ -756,7 +856,7 @@ ExperienceTCGPlugin.prototype = {
         return result;
     },
 
-    GetCardAssetsForSave: function (workspace, metadata, card) {
+    GetCardAssetsForSave: async function (workspace, metadata, card) {
         metadata = metadata || (card && card.metadata) || {};
         card = card || this.GetCurrentCard(workspace || null);
         metadata = this.PrepareCardMetadata(workspace || null, metadata, card);
@@ -853,6 +953,12 @@ ExperienceTCGPlugin.prototype = {
                 throw new Error("Experience payload asset has no portable identity");
             }
             if (savedPaths.has(payloadPath)) continue;
+            if (payloadAsset.role === "experience-model") {
+                var modelBlob = await this.ResolveLibraryModelBlob(card, payloadAsset);
+                assets.push(Object.assign({}, payloadAsset, { blob: modelBlob, required: true }));
+                savedPaths.add(payloadPath);
+                continue;
+            }
             // A locally imported SRCI may not yet be reachable through the
             // registry. The Forge asset cache is an equally valid byte source.
             var cachedPayload = workspace && workspace._experienceAssetBlobCache &&

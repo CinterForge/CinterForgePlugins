@@ -1096,6 +1096,11 @@ repository = project / 'Source/Repository/fixture'
 worktree = repository.parent / 'worktree'
 worktree.mkdir()
 (worktree / '.git').write_text('gitdir: local-only')
+# Preserve the complete, payload-bearing reward JPEG in the ordinary
+# Project closure. A filename containing # is a literal archive member.
+reward = project / 'Source/Media/Things/token/TEST01EXPC20261221THING#1en.jpg'
+reward.parent.mkdir(parents=True)
+reward.write_bytes(b'\\xff\\xd8\\xfffixture-jpeg-with-payload\\xff')
 first = build_if_story_pack_bundle.build(projects, starter, out)
 build_if_story_pack_bundle.validate_bundle(out)
 import tarfile
@@ -1103,6 +1108,8 @@ with tarfile.open(out / 'STORY-Fixture.tar.gz') as archive:
     members = archive.getnames()
     assert not any('.git' in Path(name).parts for name in members)
     assert 'STORY-Fixture/Source/Repository/fixture/story.inf' in members
+    reward_member = 'STORY-Fixture/' + reward.relative_to(project).as_posix()
+    assert archive.extractfile(reward_member).read() == reward.read_bytes()
 (repository / '.git/index').write_bytes(b'changed checkout metadata')
 second = build_if_story_pack_bundle.build(projects, starter, out)
 assert first['archives'][0]['sha256'] == second['archives'][0]['sha256']

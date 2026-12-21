@@ -323,6 +323,53 @@ class CinterModelCatalogTest(unittest.TestCase):
                 self.assertEqual((destination / 'weights.bin').read_bytes(), b'bad size')
             self.assertFalse((root / 'Builds').exists())
 
+    def test_native_forge_streamed_byte_progress_and_failed_retry(self):
+        import requests
+        from pipeline.setup.models import model_selection as selector
+        revision = next(row['Revision'] for row in model_pipeline.entries() if row['ID'] == 'mitsua-diffusion-one')
+        files = {'model_index.json': b'{"fixture":true}', 'unet/weights.safetensors': b'123456789'}
+        plan = dict(repo_id='Mitsua/mitsua-diffusion-one', sha=revision, format='diffusers',
+                    files=list(files), sizes={name: len(data) for name, data in files.items()},
+                    bytes=sum(map(len, files.values())))
+        class Response:
+            headers = {'Content-Type': 'application/octet-stream'}
+            url = 'https://fixture.example/model'
+            def __init__(self, data): self.data = data
+            def __enter__(self): return self
+            def __exit__(self, *args): pass
+            def raise_for_status(self): pass
+            def iter_content(self, **kwargs):
+                yield self.data[:3]
+                yield self.data[3:]
+        def response(url, **kwargs):
+            assert url.startswith('https://huggingface.co/Mitsua/mitsua-diffusion-one/resolve/' + revision + '/')
+            assert kwargs['stream']
+            return Response(files[url.split('/resolve/' + revision + '/')[1]])
+        progress = []
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work) / 'Native'
+            destination = root / 'Models/Downloaded/mitsua-diffusion-one'
+            with patch.object(model_pipeline, 'model_installer', return_value=selector), \
+                    patch.object(selector, 'inspect', return_value=plan), \
+                    patch.object(requests, 'get', side_effect=lambda *a, **k: Response(b'bad')):
+                with self.assertRaisesRegex(RuntimeError, 'Incomplete model file'):
+                    model_pipeline.install_forge_model('mitsua-diffusion-one', root, progress=lambda *x: progress.append(x))
+                self.assertFalse(destination.exists())
+                self.assertFalse(list((root / 'Intermediates').iterdir()))
+            progress.clear()
+            with patch.object(model_pipeline, 'model_installer', return_value=selector), \
+                    patch.object(selector, 'inspect', return_value=plan), \
+                    patch.object(requests, 'get', side_effect=response) as fetch:
+                self.assertEqual(model_pipeline.install_forge_model('mitsua-diffusion-one', root, progress=lambda *x: progress.append(x)), destination)
+                self.assertEqual(progress[0][:2], (0, plan['bytes']))
+                self.assertEqual(progress[-1][:2], (plan['bytes'], plan['bytes']))
+                self.assertEqual([step[0] for step in progress], sorted(step[0] for step in progress))
+                for name, data in files.items(): self.assertEqual((destination / name).read_bytes(), data)
+                self.assertEqual(fetch.call_count, 2)
+                self.assertEqual(model_pipeline.install_forge_model('mitsua-diffusion-one', root, progress=lambda *x: progress.append(x)), destination)
+                self.assertEqual(fetch.call_count, 2)
+            self.assertFalse((root / 'Builds').exists())
+
     def test_public_forge_model_setup_dispatch(self):
         import importlib.util
         spec = importlib.util.spec_from_file_location('plugins_public_lifecycle', PLUGIN_ROOT / 'lifecycle.py')

@@ -391,7 +391,7 @@ def native_root() -> Path:
     return Path(application_root(create=True))
 
 
-def install_forge_model(model_id: str, application_root: Path) -> Path:
+def install_forge_model(model_id: str, application_root: Path, *, progress=None) -> Path:
     """Explicit native acquisition of the authored image-generation model.
 
     This is an acquisition receipt, not an inference-compatibility receipt.
@@ -421,7 +421,10 @@ def install_forge_model(model_id: str, application_root: Path) -> Path:
     work_root.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='ForgeModel-', dir=work_root) as work:
         candidate = Path(work) / model_id
-        selector.install(plan, candidate)
+        if progress is None:
+            selector.install(plan, candidate)
+        else:
+            selector.install(plan, candidate, progress=progress)
         cache = candidate / '.cache'
         if cache.is_dir():
             shutil.rmtree(cache)
@@ -443,7 +446,10 @@ def main():
         root = args.application_root if args.application_root is not None else native_root()
         if not root.is_absolute() or root.is_symlink():
             parser.error("Unsafe native application root")
-        install_forge_model(args.model, root)
+        def report_progress(done, total, member):
+            print('[ForgeModelProgress] ' + json.dumps({'downloaded_bytes': done,
+                  'total_bytes': total, 'member': member}), flush=True)
+        install_forge_model(args.model, root, progress=report_progress)
         return
     if args.builds is None or args.model is not None or args.application_root is not None:
         parser.error("--builds is required for this mode; --model is for install-forge")
