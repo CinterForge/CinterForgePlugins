@@ -1,3 +1,1656 @@
-#!/bin/sh
-# Repository-owned Plugins lifecycle; never routes through retired Server maintenance.
-exec "${PYTHON:-python3}" "$(dirname "$0")/lifecycle.py" "$@"
+#!/usr/bin/env python3
+# CINTERFORGE SOURCE HEADER — Cinter
+# PURPOSE: Dispatches Setup, Build, Stage, Test and Publish to existing lifecycle owners, while preserving phase separation and streamed logs.
+# OWNERSHIP: This authored source is part of one canonical Terminal runtime.
+# STARTUP: Called or loaded by the existing lifecycle/entry point; no
+#          hidden dependency provisioning or alternate VM is allowed.
+# SHUTDOWN: Release only resources explicitly owned by this component.
+# CALLERS: Preserve existing APIs, filenames, CLI flags and data formats.
+# KEY CLASSES / METHODS:
+#   _archive_cmake_diagnostics: Copy CMake's own error/configuration traces to the Terminal log root.
+#   _run_with_persistent_lifecycle_log: Stream all child output to both console and a persistent current log.
+#   invoke: Implement invoke for this module.
+#   _run_automated_regression_tests: Execute the single real staged-system smoke suite in the Test phase only.
+#   _temporary_build_services: Lifecycle phase owns only its Colima helpers, including crash cleanup.
+#   _reboot_running_terminal: Private local command; native app owns the restart, never the CLI.
+#   main: Dispatch the supported developer/user commands; returns a process exit code.
+#   _source_destination_for: Resolve the maintained fork name from the app ID, not the upstream URL.
+#   _source_fork_destination: Implement source fork destination for this module.
+#   _source_create_github_fork: Create upstream fork and rename only when the registry requests a distinct name.
+#   ...and 11 additional internal entry points; see their local documentation.
+# MAINTENANCE: Keep generated outputs in sibling Builds or the actual
+# Steam library; do not change Lagomorph timings, user assets or guest
+# readiness without tracing their real callers and failure boundaries.
+"""CinterForgeTerminal: documented entry point for developers and builders.
+
+This script is the *single user-facing command driver* for the Terminal repo.
+Use ``./Cinter <command>`` on macOS/Linux or ``Cinter.cmd`` on Windows.
+
+PUBLIC INTERFACES
+    setup / build / stage / test / all   — application lifecycle
+    host                                 — C++ Host lifecycle / diagnostics
+    clone / fork                         — maintained source management
+    pull / publish / fetch / verify      — explicitly scoped R2 transfers
+    status / toolchain / install         — read-only diagnostics or SDK install
+
+BUILD SAFETY
+    Setup prepares pinned dependencies; Test owns real Bedrock acceptance.
+    Build produces three unpacked apps and the 68K disk; DevTools is independent.
+    Stage installs and checks unpacked Build outputs; ``all all`` never publishes unless
+    the user explicitly requests ``all all publish``.
+    Child build tools, not this CLI, own their detailed platform implementations.
+    Only the lifecycle that started managed VMs may stop them.
+    Every lifecycle invocation produces persistent Build/Stage/Setup/Test logs
+    and PASS/FAIL summaries, not console-only output.
+
+DIRECTORY OWNERSHIP
+    ``build/`` is authored source (bootstrap/resource inputs).
+    ``webapp/`` is authored browser and Python application source.
+    The *sibling* ``Builds/`` is the sole generated-artifact/cache directory,
+    unless a documented runtime belongs in the designated install_root tree.
+
+Internal helpers are below the public dispatcher and grouped by purpose.
+Source-management code was moved here from ``build/fork.py``; it never resets
+an existing checkout. A separate ``CPH`` user-facing script is not required.
+"""
+from __future__ import annotations
+
+from webapp.runtime.CinterForgePaths import application_root
+
+import argparse
+from datetime import datetime, timezone
+import csv
+import json
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+from contextlib import contextmanager
+from pathlib import Path
+from urllib.parse import urlparse
+
+# -----------------------------------------------------------------------------
+# Configuration — authored paths and user-overridable generated outputs
+# -----------------------------------------------------------------------------
+# Directory containing the actual source checkout, not the current working dir.
+REPO = Path(__file__).resolve().parent
+# Generated content. The environment override supports controlled build agents.
+BUILDS = Path(os.environ.get('CINTER_BUILDS_ROOT', str(REPO.parent / 'Builds'))).resolve()
+# Source repositories are declared, not discovered or inferred from siblings.
+SOURCE_ORGANIZATION = 'CinterForge'
+SOURCE_DEVELOPMENT_BRANCH = 'cinterforge/cinterforge'
+SOURCE_REPOSITORIES_CSV = REPO / 'host/lifecycle/source_repositories.csv'
+SOURCE_WORKSPACE_ROOT = REPO.parent
+# The local build log is authoritative even when the console scrolls away.
+# One complete log and one machine-readable JSON result are written per command.
+LIFECYCLE_LOG_DIRECTORY = application_root() / 'Logs' / 'CinterForgeTerminal' / 'Lifecycle'
+# Status is deliberately omitted: ./Cinter status all remains read-only.
+LOGGED_LIFECYCLE_ACTIONS = frozenset({
+    'setup', 'build', 'stage', 'test', 'all', 'publish', 'verify', 'reboot',
+    'fetch', 'pull', 'toolchain', 'host', 'windows', 'install', 'content', 'run',
+})
+# The worker marker prevents a second wrapper for the exact same command.
+LOGGED_WORKER_MARKER = 'CINTER_TERMINAL_LOG_WORKER_COMMAND'
+SOURCE_MAINTAINED_FORKS = {
+    'cinterforgewebview': 'cinterforge-webview',
+    'cinterforgeterminal': 'CinterForgeTerminal',
+}
+
+
+def _archive_cmake_diagnostics() -> None:
+    """Copy CMake's own error/configuration traces to the Terminal log root.
+
+    CMake itself requires its generated CMakeFiles tree next to build.ninja.
+    Do not relocate that build state; capture stable diagnostics after Build.
+    Avoid recursive scans of toolchains/SDKs, VM disks or other applications.
+    """
+    source_root = BUILDS / 'Intermediates'
+    if not source_root.is_dir() or source_root.is_symlink():
+        return
+    destination_root = application_root() / 'Logs/CinterForgeTerminal/CMake'
+    saved = 0
+    for current, dirs, files in os.walk(source_root, followlinks=False):
+        dirs[:] = [name for name in dirs if name not in ('.git', 'node_modules') and
+                   not (Path(current) / name).is_symlink()]
+        if len(Path(current).relative_to(source_root).parts) > 10:
+            dirs[:] = []
+            continue
+        for name in files:
+            if name not in ('CMakeConfigureLog.yaml', 'CMakeError.log', 'CMakeOutput.log'):
+                continue
+            source = Path(current) / name
+            try:
+                if source.is_symlink() or source.stat().st_size > 20 * 1024 * 1024:
+                    continue
+                destination = destination_root / source.relative_to(source_root)
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, destination)
+                saved += 1
+            except OSError as error:
+                print('[CinterForgeTerminal] CMake log mirror failed: ' + str(error), flush=True)
+            if saved >= 200:
+                return
+
+
+def _run_with_persistent_lifecycle_log(arguments: list[str]) -> int:
+    """Stream all child output to both console and a persistent current log.
+
+    The same ``Cinter`` implementation executes in a worker subprocess; it
+    still owns VM startup, cleanup and interrupt handling. Nested lifecycle
+    commands receive their own per-phase logs, while ``all all`` also keeps a
+    complete parent transcript. No extra commands are required from the user.
+    """
+    LIFECYCLE_LOG_DIRECTORY.mkdir(parents=True, exist_ok=True)
+    started_at = datetime.now(timezone.utc)
+    label = '-'.join(re.sub(r'[^a-zA-Z0-9]+', '-', part).strip('-') for part in arguments)
+    label = label[:80] or 'unknown'
+    log_path = LIFECYCLE_LOG_DIRECTORY / f'{label}.log'
+    result_path = LIFECYCLE_LOG_DIRECTORY / f'{label}.json'
+    worker_environment = dict(os.environ)
+    worker_environment[LOGGED_WORKER_MARKER] = json.dumps(arguments)
+    worker_environment['PYTHONDONTWRITEBYTECODE'] = '1'
+    worker_environment['PYTHONUNBUFFERED'] = '1'
+    exit_code = 1
+    interrupted = False
+    print(f'[CinterForgeTerminal] Persistent lifecycle log: {log_path}', flush=True)
+    # We read pipe chunks, not lines, because native subprocesses and progress
+    # indicators do not necessarily emit newline-terminated output.
+    with log_path.open('wb') as log_stream:
+        try:
+            process = subprocess.Popen(
+                [sys.executable, '-B', str(REPO / 'Cinter'), *arguments],
+                cwd=REPO, env=worker_environment, stdin=None,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0,
+            )
+            try:
+                assert process.stdout is not None
+                while True:
+                    chunk = os.read(process.stdout.fileno(), 65536)
+                    if not chunk:
+                        break
+                    log_stream.write(chunk)
+                    log_stream.flush()
+                    console_stream = getattr(sys.stdout, 'buffer', None)
+                    if console_stream is not None:
+                        console_stream.write(chunk)
+                        console_stream.flush()
+                    else:
+                        sys.stdout.write(chunk.decode('utf-8', errors='replace'))
+                        sys.stdout.flush()
+                exit_code = process.wait()
+            except KeyboardInterrupt:
+                interrupted = True
+                # Ctrl-C is delivered to the worker too in normal terminal use.
+                # Never orphan a worker when the supervising CLI is interrupted.
+                if process.poll() is None:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=15)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait()
+                exit_code = 130
+            finally:
+                if process.stdout is not None:
+                    process.stdout.close()
+        except (OSError, ValueError) as error:
+            message = f'[CinterForgeTerminal] Failed to start lifecycle command: {error}\n'
+            log_stream.write(message.encode('utf-8', errors='replace'))
+            print(message, file=sys.stderr, end='', flush=True)
+        if arguments[0] in ('build', 'all', 'host', 'stage', 'test', 'setup'):
+            try:
+                _archive_cmake_diagnostics()
+            except (OSError, ValueError) as error:
+                print('[CinterForgeTerminal] CMake log collection warning: ' + str(error), flush=True)
+        finished_at = datetime.now(timezone.utc)
+        result = 'PASS' if exit_code == 0 else ('INTERRUPTED' if interrupted else 'FAIL')
+        summary = {
+            'command': ['Cinter', *arguments],
+            'result': result,
+            'exit_code': exit_code,
+            'started_utc': started_at.isoformat(),
+            'finished_utc': finished_at.isoformat(),
+            'duration_seconds': round((finished_at - started_at).total_seconds(), 3),
+            'log': str(log_path),
+        }
+        # The last line of the human-readable transcript includes the result;
+        # the JSON sidecar can also be consumed by CI or a later handoff.
+        summary_line = (f'[CinterForgeTerminal] RESULT {result}: '
+                        f'{" ".join(summary["command"])} (exit {exit_code})\n')
+        log_stream.write(summary_line.encode('utf-8'))
+        log_stream.flush()
+        # The JSON sidecar is the durable PASS/FAIL result; the .log preserves
+        # full console context. Neither is stored under the source checkout.
+        result_path.write_text(json.dumps(summary, indent=2) + '\n', encoding='utf-8')
+        print(f'[CinterForgeTerminal] {result}: {" ".join(summary["command"])} '
+              f'(exit {exit_code}, {summary["duration_seconds"]}s)', flush=True)
+        print(f'[CinterForgeTerminal] Full log: {log_path}', flush=True)
+        print(f'[CinterForgeTerminal] Result:   {result_path}', flush=True)
+    return exit_code
+
+
+def invoke(*args: str) -> None:
+    print('[CinterForgeTerminal] ' + ' '.join(args), flush=True)
+    subprocess.run(args, cwd=REPO, check=True,
+                   env=dict(os.environ, PYTHONDONTWRITEBYTECODE='1'))
+
+
+def _run_automated_regression_tests() -> None:
+    """Execute the single real staged-system smoke suite in the Test phase only.
+
+    No unittest discovery, mock fixtures or legacy JavaScript test scripts.
+    The node parser is a real source-syntax check, not a test framework.
+    """
+    print('[Cinter test] Running root host/lifecycle/test.py (real staged smoke checks)', flush=True)
+    invoke(sys.executable, '-B', '-m', 'host.lifecycle.test', '-q')
+    node_executable = application_root() / 'Toolchains/mac/env/bin/node'
+    if (not node_executable.is_file() or node_executable.is_symlink() or
+            not os.access(node_executable, os.X_OK)):
+        raise RuntimeError('Managed Node.js unavailable in Test; run ./Cinter setup all')
+    invoke(str(node_executable), '--check', str(REPO / 'webapp/CinterForgeTerminal.js'))
+    print('[Cinter test] PASS root smoke suite and CinterForgeTerminal.js syntax', flush=True)
+
+
+@contextmanager
+def _temporary_build_services(argv: list[str]):
+    """Lifecycle phase owns only its Colima helpers, including crash cleanup."""
+    content_only = len(argv) >= 2 and argv[:2] in (
+        ['setup', 'worlds'], ['setup', 'testgrounds'], ['publish', 'world'],
+        ['setup', 'assets'], ['setup', 'stories'],
+        ['publish', 'assets'], ['publish', 'stories'],
+        ['setup', 'content'], ['publish', 'content'],
+    )
+    owner = (bool(argv) and argv != ['build', 'dev'] and not content_only and argv[0] in ('setup', 'build', 'test', 'publish') and
+             not os.environ.get('CINTER_LIFECYCLE_PARENT') and
+             platform.system() == 'Darwin')
+    if not owner:
+        yield
+        return
+    previous = os.environ.get('CINTER_LIFECYCLE_PARENT')
+    os.environ['CINTER_LIFECYCLE_PARENT'] = '1'
+    logfile = application_root() / 'Logs/CinterForgeTerminal/colima-cleanup.log'
+    logfile.parent.mkdir(parents=True, exist_ok=True)
+    with logfile.open('ab') as stream:
+        watcher = subprocess.Popen(
+            [sys.executable, '-B', '-m', 'host.mac.mac_bootstrap',
+             '--cleanup-watchdog', '--builds', str(BUILDS)],
+            cwd=REPO, stdin=subprocess.PIPE, stdout=stream, stderr=stream,
+            close_fds=True, start_new_session=True)
+        try:
+            yield
+        finally:
+            if previous is None:
+                os.environ.pop('CINTER_LIFECYCLE_PARENT', None)
+            else:
+                os.environ['CINTER_LIFECYCLE_PARENT'] = previous
+            try:
+                from host.mac.mac_bootstrap import stop_setup_build_vms
+                stop_setup_build_vms(BUILDS)
+            except BaseException:
+                # The watchdog must perform cleanup if the outer command
+                # could not; leave its pipe to close without 'finished'.
+                if watcher.stdin is not None:
+                    watcher.stdin.close()
+                raise
+            else:
+                if watcher.stdin is not None:
+                    try:
+                        watcher.stdin.write(b'finished\n')
+                        watcher.stdin.flush()
+                    except BrokenPipeError:
+                        pass
+                    finally:
+                        watcher.stdin.close()
+                watcher.wait(timeout=10)
+
+
+def _reboot_running_terminal(component: str) -> int:
+    """Private local command; native app owns the restart, never the CLI.
+
+    Reboot is not Build/Stage/Publish. It requires a proven running native
+    Terminal, not an arbitrary HTTP service claiming port 20300.
+    """
+    import time
+    from urllib.request import Request, urlopen
+    from urllib.error import HTTPError, URLError
+    from host.lifecycle.CinterForgeNativeOwner import existing_native_owner, LAN_HTTP_PORT
+    if component not in ('server', 'docker', 'colima', 'app'):
+        raise ValueError('Usage: ./Cinter reboot server|docker|colima|app')
+    from host.lifecycle.universal_package import application_root_path
+    owner_root = (BUILDS if os.environ.get('CINTER_TERMINAL_RUNTIME_MODE') == 'developer'
+                  else application_root_path())
+    owner = existing_native_owner(owner_root)
+    if owner is None:
+        raise RuntimeError('No verified running CinterForge Terminal native app to reboot')
+    origin = f'http://127.0.0.1:{LAN_HTTP_PORT}'
+    data = json.dumps({'component': component}).encode()
+    req = Request(origin + '/api/lifecycle/reboot', data=data, method='POST',
+                  headers={'X-Cinter-Owner': owner['native_grant'],
+                           'Content-Type': 'application/json'})
+    try:
+        with urlopen(req, timeout=1200 if component in ('docker', 'colima') else 15) as response:
+            result = json.loads(response.read(4096))
+    except HTTPError as error:
+        try:
+            message = json.loads(error.read(4096)).get('error', error.reason)
+        except (ValueError, TypeError):
+            message = error.reason
+        raise RuntimeError('Reboot rejected: ' + str(message)) from error
+    except URLError as error:
+        raise RuntimeError('Native Terminal reboot service unavailable: ' + str(error.reason)) from error
+    if component in ('docker', 'colima'):
+        if not result.get('ready'):
+            raise RuntimeError('Managed ' + component + ' reboot did not confirm guest readiness')
+        print('[Cinter reboot] ' + component + ' ready; Linux and Windows guests reused', flush=True)
+        return 0
+    if result.get('accepted') != component:
+        raise RuntimeError('Native Terminal rejected ' + component + ' reboot')
+    print('[Cinter reboot] ' + component + ' restart accepted; awaiting native readiness', flush=True)
+    for _ in range(120):
+        time.sleep(1)
+        next_owner = existing_native_owner(owner_root)
+        if next_owner is not None and next_owner.get('instance') != owner.get('instance'):
+            print('[Cinter reboot] ' + component + ' PASS: new Terminal listener ready', flush=True)
+            return 0
+    raise RuntimeError('Native ' + component + ' restart was requested but readiness not confirmed')
+
+
+
+def _prepare_published_card_catalog() -> None:
+    """Release Setup consumes the Plugins owner publication, not local dev Cards."""
+    plugins = REPO.parent / 'CinterForgePlugins'
+    if not (plugins / 'pipeline/publish.py').is_file():
+        raise RuntimeError(f'Missing Plugins owner source: {plugins}')
+    # Keep the owner imports isolated from Terminal and leave the parent cwd intact.
+    script = ('from pathlib import Path; import sys; '
+              'from pipeline.publish import prepare_release_catalog; '
+              'prepare_release_catalog(Path.cwd(), Path(sys.argv[1]))')
+    subprocess.run([sys.executable, '-B', '-c', script, str(BUILDS)], cwd=plugins, check=True)
+
+
+def _runtime_environment_for_apps(phase: str, targets: tuple[str, ...]) -> None:
+    """Install the independent Server RuntimeEnv only for this native host.
+
+    Cross-built Terminal applications do not contain RuntimeEnv. Their native
+    hosts acquire it independently (code install). Extracting Linux's archive
+    onto a case-insensitive Mac volume loses distinct terminfo files.
+    """
+    native = {'Darwin': 'mac', 'Linux': 'linux', 'Windows': 'win'}.get(platform.system())
+    foreign = tuple(target for target in targets if target != native)
+    if foreign:
+        print('[RuntimeEnv] Independent native installation on target host: ' + ', '.join(foreign), flush=True)
+    # Documentation is produced once on the native build host, even for a
+    # foreign-only app build. Setup provisions its existing RuntimeEnv.
+    targets = (native,) if phase in ('setup', 'build') and native and targets else tuple(target for target in targets if target == native)
+    if not targets:
+        return
+    if str(REPO / 'webapp') not in sys.path:
+        sys.path.insert(0, str(REPO / 'webapp'))
+    from runtime.CinterForgeDevTools import (prepare_runtime_environment,
+        build_runtime_environment, stage_runtime_environment)
+    if phase in ('stage', 'test'):
+        from host.lifecycle.universal_package import application_root_path
+        state = application_root_path()
+    for target in targets:
+        if phase == 'setup':
+            prepare_runtime_environment(BUILDS, target)
+        elif phase == 'build':
+            build_runtime_environment(BUILDS, target)
+        elif phase in ('stage', 'test'):
+            root = stage_runtime_environment(BUILDS, state, target, verify_only=phase == 'test')
+            if phase == 'test':
+                from host.lifecycle.test import verify_staged_runtime_environment
+                verify_staged_runtime_environment(root, target)
+        else:
+            raise ValueError('Unknown RuntimeEnv application lifecycle phase')
+    if phase == 'build':
+        from host.lifecycle.documentation import build_documentation
+        build_documentation(REPO, BUILDS)
+
+
+def main(argv: list[str]) -> int:
+    """Dispatch the supported developer/user commands; returns a process exit code.
+
+    The command parser is purposefully exact: a release operation must name
+    its application/channel rather than inferring targets or publishing in
+    response to a general Setup/Build/Stage action.
+    """
+    if argv[:2] == ['run', 'local']:
+        from host.lifecycle.development import command
+        return command(REPO, BUILDS, argv)
+    if argv in (['pull'], ['pull', 'dev'], ['content'], ['content', 'dev'],
+                ['build', 'dev'], ['run', 'dev'], ['debug', 'dev'], ['all', 'dev'], ['all']):
+        from host.lifecycle.development import command
+        return command(REPO, BUILDS, argv)
+    if len(argv) >= 2 and argv[0] in ('report', 'setup', 'publish') and argv[1] in ('assets', 'stories', 'content'):
+        from host.lifecycle.library_sync import command
+        return command(BUILDS, argv)
+    if argv == ['build', 'documentation']:
+        _runtime_environment_for_apps('build', ({'Darwin': 'mac', 'Linux': 'linux', 'Windows': 'win'}[platform.system()],))
+        return 0
+    if argv in (['build', 'sdk'], ['stage', 'sdk']):
+        raise ValueError('RuntimeSDK is owned by cinterforge-craftmaster; run its ./Cinter '+ ' '.join(argv))
+    if argv and argv[0] == 'reboot':
+        if len(argv) != 2:
+            raise ValueError('Usage: ./Cinter reboot server|docker|colima|app')
+        return _reboot_running_terminal(argv[1])
+    if argv and argv[0] in ('clone', 'fork'):
+        return _source_repository_main(argv)
+    # Legacy native Host lifecycle was formerly exposed as ./CPH.
+    # Preserve its implementation until it can be merged without risking VM
+    # provisioning, while presenting one public command: ./Cinter host ...
+    if argv and argv[0] == 'host':
+        from host.python.manager import main as host_lifecycle_main
+        return host_lifecycle_main(argv[1:])
+    if len(argv) >= 5 and argv[:4] == ['launch','cinterforge-os','linuxkit','Release'] and argv[4] == '--server':
+        if len(argv) != 6:
+            raise ValueError('Usage: ./Cinter launch cinterforge-os linuxkit Release --server <server-dir>')
+        invoke(sys.executable, '-B', str(REPO / 'host/linux/lifecycle.py'), 'launch', '--server', argv[5])
+        return 0
+    if len(argv) == 3 and argv[:2] == ['linuxkit', 'build']:
+        raise ValueError('Use ./Cinter setup all (no per-platform lifecycle stages)')
+    if (len(argv) >= 2 and argv[:2] in (['setup', 'worlds'], ['publish', 'world'])) or (argv and argv[0] == 'worlds'):
+        from host.lifecycle.craftmaster_dependency import craftmaster_world_command
+        craftmaster_world_command(BUILDS, argv)
+        return 0
+    if argv == ['setup', 'testgrounds']:
+        # World-only Setup: use the same verified beta fixture acquisition as
+        # full Setup, without provisioning toolchains or starting either VM.
+        from host.lifecycle.craftmaster_dependency import (prepare_server_test_fixture,
+            _local_craftmaster, acquire_published_craftmaster)
+        if not _local_craftmaster(BUILDS):
+            native = {'Darwin': 'mac', 'Linux': 'linux', 'Windows': 'win'}[platform.system()]
+            acquire_published_craftmaster(BUILDS, (native,))
+        prepare_server_test_fixture(BUILDS, require_native=True)
+        return 0
+    if len(argv) >= 2 and argv[1] == 'devtools' and argv[0] in ('setup', 'build', 'stage', 'test', 'all'):
+        action = argv[0]
+        if action == 'all':
+            if len(argv) != 2 and (len(argv) != 4 or argv[2] != 'publish' or
+                    argv[3] not in ('dryrun', 'internal', 'beta', 'release', 'public')):
+                raise ValueError('Usage: ./Cinter all devtools [publish <channel>]')
+            for phase in ('setup', 'build', 'stage', 'test'):
+                invoke(sys.executable, '-B', str(REPO / 'Cinter'), phase, 'devtools')
+            if len(argv) == 4:
+                invoke(sys.executable, '-B', str(REPO / 'Cinter'), 'publish', 'devtools', argv[3])
+            return 0
+        if len(argv) != 2 or platform.system() != 'Darwin':
+            raise RuntimeError('DevTools producer requires the macOS build host')
+        from host.lifecycle.unpacked_release import build_four, devtools_stage, _require_devtools
+        from host.lifecycle.amd64_backend import managed_amd64_backend
+        if action == 'setup':
+            BUILDS.mkdir(parents=True, exist_ok=True)
+            from host.mac.mac_bootstrap import ensure
+            ensure(BUILDS)
+            with managed_amd64_backend(BUILDS):
+                from host.windows.windows_dependencies import ensure as windows_setup
+                windows_setup(BUILDS)
+                from host.lagomorph.lagomorph_setup import _hfs_package
+                _hfs_package(BUILDS)
+                from host.devtools.devtooling import _retro68_probe
+                _retro68_probe(BUILDS, '', provision_only=True)
+            _require_devtools(BUILDS)
+        elif action == 'build':
+            _require_devtools(BUILDS)
+            build_four(BUILDS, targets=('devtools',))
+        elif action == 'stage':
+            devtools_stage(BUILDS)
+        elif action == 'test':
+            from host.lifecycle.unpacked_release import require_devtools_test
+            require_devtools_test(BUILDS, stage_only=True)
+            _require_devtools(BUILDS)
+            with managed_amd64_backend(BUILDS, setup=False):
+                from host.devtools.devtooling import ensure as verify_tools, smoke_media_toolchain
+                verify_tools(BUILDS)
+                smoke_media_toolchain(BUILDS)
+            devtools_stage(BUILDS, tested=True)
+        return 0
+    if argv == ['setup', 'win']:
+        # A Windows-only lifecycle must not provision LinuxKit,
+        # fetch Lagomorph media or build unrelated applications. It uses the
+        # same pinned Windows cross toolchain and WiX smoke as full Setup.
+        if platform.system() not in ('Darwin', 'Linux'):
+            raise RuntimeError('Windows producer Setup currently requires macOS or Linux cross-build host')
+        BUILDS.mkdir(parents=True, exist_ok=True)
+        from host.lifecycle.unpacked_release import setup_restore_if_needed
+        setup_restore_if_needed(BUILDS)
+        from host.lifecycle.craftmaster_dependency import ensure_terminal_sources, setup_craftmaster
+        ensure_terminal_sources(BUILDS, targets=('win',))
+        from host.lifecycle.craftmaster_dependency import refresh_craftmaster_java
+        refresh_craftmaster_java(BUILDS)
+        _prepare_published_card_catalog()
+        _runtime_environment_for_apps('setup', ('win',))
+        from host.lifecycle.craftmaster_dependency import prepare_server_test_fixture
+        prepare_server_test_fixture(BUILDS)
+        from host.lifecycle.setup_dirty import is_current, invalidate, commit
+        from host.lifecycle.craftmaster_dependency import setup_receipts_present
+        from host.lifecycle.assets_dependency import (media_toolchains_ready,
+            asset_dependencies_ready, voxel_setup_ready,
+            provision_asset_dependencies, provision_voxel_browser)
+        from host.codeoss.producer import codeoss_setup_ready, provision_codeoss
+        if (is_current(REPO, BUILDS, 'win') and
+                setup_receipts_present(BUILDS, ('win',)) and
+                media_toolchains_ready(BUILDS) and asset_dependencies_ready(BUILDS)
+                and voxel_setup_ready(BUILDS) and codeoss_setup_ready(REPO)):
+
+            return 0
+        invalidate(BUILDS, 'win')
+        from host.linux.bedrock_consent import require_bedrock_eula
+        from host.linux.guest_inputs import prepare_official_bedrock_archive
+        require_bedrock_eula(BUILDS, 'win')
+        prepare_official_bedrock_archive(REPO, 'win')
+        if platform.system() == 'Darwin':
+            from host.mac.mac_bootstrap import managed_environment
+            os.environ.pop('DOCKER_CONTEXT', None)
+            os.environ.update(managed_environment(BUILDS))
+        provision_asset_dependencies(BUILDS)
+        provision_voxel_browser(BUILDS)
+        provision_codeoss(REPO)
+        from host.lifecycle.amd64_backend import managed_amd64_backend
+        with managed_amd64_backend(BUILDS):
+            from host.windows.windows_environment import WindowsCrossEnvironment
+            from host.windows.windows_dependencies import _verify_wine_runtime
+            _verify_wine_runtime(WindowsCrossEnvironment(BUILDS).ensure_portable_image(), cwd=BUILDS)
+            from host.lifecycle.webview import provision
+            provision(BUILDS)
+            setup_craftmaster(BUILDS, targets=('win',), guest=True)
+            from host.lifecycle.universal_package import _provision_runtime_for_release
+            _provision_runtime_for_release(BUILDS, 'win')
+            invoke(sys.executable, '-B', '-m', 'host.windows.msi_installer', '--builds', str(BUILDS))
+        commit(REPO, BUILDS, 'win')
+        print('[CinterForgeTerminal] Windows Setup complete: cross-runtime and WiX tools provisioned', flush=True)
+        return 0
+    if argv in (['setup', 'mac'], ['setup', 'linux']):
+        # These targets share platform toolchains, but only the selected app's
+        # native CraftMaster package is required for a scoped release.
+        os.environ['CINTER_CRAFTMASTER_SETUP_TARGETS'] = argv[1]
+        invoke(sys.executable, '-B', str(REPO / 'Cinter'), 'setup', 'all')
+        return 0
+    if argv in (['setup', 'all'], ['setup', 'cfterminal', 'all']):
+        # Setup owns preflight diagnostics: prepare its one permitted output root
+        # and run the native sign-of-life before any build or download.
+        BUILDS.mkdir(parents=True, exist_ok=True)
+        from host.lifecycle.unpacked_release import setup_restore_if_needed
+        setup_restore_if_needed(BUILDS)
+        # Bootstrap a missing private source tree on a clean machine only.
+        # Existing authored source is local authority; explicit pull/publish
+        # commands synchronize it. Routine Setup must not resurrect deletions.
+        if not (BUILDS / 'Lagomorph').exists() and not os.environ.get('CINTER_LAGOMORPH_SOURCE'):
+            invoke(sys.executable, '-B', str(REPO / 'Cinter'),
+                   'pull', 'lagomorph', 'source')
+        # Resolve local siblings or verified owner distributions in Setup.
+        # Never create dependency source checkouts implicitly.
+        from host.lifecycle.craftmaster_dependency import ensure_terminal_sources, setup_craftmaster
+        requested = os.environ.get('CINTER_CRAFTMASTER_SETUP_TARGETS', 'all')
+        if requested not in ('mac', 'linux', 'win', 'all'):
+            raise RuntimeError('Invalid CraftMaster Setup target selection')
+        craft_targets = ('mac', 'linux', 'win') if requested == 'all' else (requested,)
+        ensure_terminal_sources(BUILDS, targets=craft_targets)
+        from host.lifecycle.craftmaster_dependency import refresh_craftmaster_java
+        refresh_craftmaster_java(BUILDS)
+        _prepare_published_card_catalog()
+        _runtime_environment_for_apps('setup', craft_targets)
+        from host.lifecycle.craftmaster_dependency import prepare_server_test_fixture
+        prepare_server_test_fixture(BUILDS)
+        from host.lifecycle.setup_dirty import is_current, invalidate, commit
+        from host.lifecycle.craftmaster_dependency import setup_receipts_present
+        from host.lifecycle.assets_dependency import (asset_dependencies_ready,
+                                                      media_toolchains_ready, voxel_setup_ready)
+        from host.codeoss.producer import codeoss_setup_ready, provision_codeoss
+        if (is_current(REPO, BUILDS, 'all') and
+                setup_receipts_present(BUILDS, craft_targets) and
+                asset_dependencies_ready(BUILDS) and media_toolchains_ready(BUILDS)
+                and voxel_setup_ready(BUILDS) and codeoss_setup_ready(REPO)):
+            from host.linux.bedrock_consent import require_bedrock_eula
+            require_bedrock_eula(BUILDS, 'mac')
+            return 0
+        invalidate(BUILDS, 'all')
+        # Shared DevTools already verified/restored above, before cache lookup.
+        if platform.system() == 'Darwin':
+            # Xcode alone must be sufficient to ENTER Setup. Stage all other
+            # tools (and the container backend) before probing their versions.
+            # Subsequent child lifecycles MUST use the staged Colima Docker
+            # context, Lima state, caches and VM under sibling Builds.
+            from host.mac.mac_bootstrap import managed_environment
+            os.environ.pop('DOCKER_CONTEXT', None)
+            os.environ.update(managed_environment(BUILDS))
+            from host.mac.mac_bootstrap import _ensure_buildx_plugin
+            _ensure_buildx_plugin(BUILDS, os.environ)
+            if 'mac' in craft_targets:
+                setup_craftmaster(BUILDS, targets=('mac',))
+        # Terminal owns the asset engine; Setup verifies Server-owned Babylon.
+        # Converter/WebApp do not need to be built.
+        from host.lifecycle.assets_dependency import provision_asset_dependencies
+        provision_asset_dependencies(BUILDS)
+        from host.lifecycle.assets_dependency import provision_voxel_browser
+        provision_voxel_browser(BUILDS)
+        # LinuxKit Setup starts the canonical c Docker producer directly,
+        # builds its ARM64 kernel and guest closure, then releases c before
+        # later Test-stage Bedrock acceptance. No w cross-builder is started.
+        invoke(sys.executable, '-B', str(REPO / 'host/linux/lifecycle.py'), 'setup')
+        # LinuxKit Setup already acquired the pinned Linux server after EULA
+        # consent. Acquire the corresponding Windows archive for offline Test.
+        from host.linux.guest_inputs import prepare_official_bedrock_archive
+        prepare_official_bedrock_archive(REPO, 'win')
+        if platform.system() == 'Darwin':
+            # Release the producer before Bedrock's LinuxKit VM acceptance.
+            from host.mac.mac_bootstrap import stop_linuxkit_build_backend
+            print('[CinterForgeTerminal] Releasing guest-input builder c after provisioning', flush=True)
+            stop_linuxkit_build_backend(BUILDS)
+        # Setup only provisions Bedrock inputs; Test performs the real launch.
+        # Do not build the Debian AMD64 image under ARM64 LinuxKit's c Docker.
+        # Setup owns this single QEMU x86-64 t backend through all subsequent
+        # provisioning and acceptance, including failure/interruption cleanup.
+        from host.lifecycle.amd64_backend import managed_amd64_backend
+        with managed_amd64_backend(BUILDS):
+            # Prepare Bedrock inputs FIRST. Only then prepare the unified x86-64 Debian
+            # Linux/Windows toolchain image and its real Linux/Wine/MSYS2 smokes.
+            # Windows is a required target, not a best-effort add-on. Stage the
+            # FULL MinGW/Wine/Xvfb image and Windows SDK/runtime acquisition into
+            # Builds BEFORE any other cross build or Linux SDK preflight. Verify
+            # local dependency closure; DevTools transfer packaging comes later.
+            if platform.system() in ('Darwin', 'Linux'):
+                from host.windows.windows_environment import WindowsCrossEnvironment
+                from host.windows.windows_dependencies import _verify_wine_runtime
+                _verify_wine_runtime(WindowsCrossEnvironment(BUILDS).ensure_portable_image(), cwd=BUILDS)
+                from host.lifecycle.webview import provision
+                provision(BUILDS)
+                guests = tuple(t for t in craft_targets if t in ('linux', 'win'))
+                if guests:
+                    setup_craftmaster(BUILDS, targets=guests, guest=True)
+                # Setup provisions WiX tools; tiny-MSI execution is Test-only.
+            # DevTools are a verified prerequisite, not a Terminal Setup product.
+            from host.lifecycle.bootstrap_bundle import provision_zmachine
+            provision_zmachine(BUILDS)
+            # Setup prepares EVERY dependency (including foreign Python runtimes);
+            # only Test executes Minecraft acceptance after Build and Stage.
+            from host.python.portable_python import provision
+            provision(BUILDS, 'mac', 'arm64')
+            from host.lifecycle.universal_package import provision_release_runtimes
+            runtimes = provision_release_runtimes(BUILDS)
+            provision_codeoss(REPO)
+            invoke(sys.executable, '-B', '-m', 'host.lagomorph.lagomorph_setup', '--builds', str(BUILDS))
+            # Setup provisions the sealed Retro68 DevTools toolchain only;
+            # the classic APPL and public HFS master are built during Build.
+            if platform.system() == 'Darwin':
+                # Release the single Setup-owned c producer before accepting t.
+                # No build VM may remain alongside the installed Terminal runtime.
+                from host.mac.mac_bootstrap import stop_setup_build_vms
+                stop_setup_build_vms(BUILDS)
+                # Real Bash/VNC/VM acceptance runs only after Stage in Test.
+        commit(REPO, BUILDS, 'all')
+        print('[CinterForgeTerminal] Setup complete: dependencies and guest inputs provisioned; acceptance belongs to Test', flush=True)
+        return 0
+    # Three unpacked native Build outputs plus the 68K disk; ZIP files are exclusively Publish outputs.
+    # Mac orchestrates real Linux OCI/Windows cross builds, without presenting
+    # Wine or Xvfb execution as native Windows/Linux GUI certification.
+    if argv in (['build', 'all'], ['build', 'cfterminal', 'all']):
+        if platform.system() != 'Darwin':
+            raise RuntimeError('The application release orchestrator currently requires macOS/Xcode; '
+                               'run target-native acceptance separately before production publish')
+        from host.lifecycle.webapp_dependency import workspace_site_files
+        workspace_site_files(BUILDS)
+        _runtime_environment_for_apps('build', ('mac', 'linux', 'win'))
+        # Read the Release Team / Developer ID choice set once in Xcode's UI.
+        # This only selects signing references from Keychain: no provisioning,
+        # notarization or dependency acquisition is performed by this resolver.
+        # Explicit CLI environment overrides remain supported for builders.
+        from host.mac.xcode_signing import release_signing_environment
+        for name, value in release_signing_environment().items():
+            if value and not os.environ.get(name):
+                os.environ[name] = value
+        from host.lifecycle.amd64_backend import managed_amd64_backend
+        # `all all` invokes Setup and Build in separate processes. Restore the
+        # Setup-provisioned, Build-owned environment explicitly; do not depend
+        # on the builder's shell PATH or run Setup again here.
+        from host.mac.mac_bootstrap import managed_environment
+        os.environ.pop('DOCKER_CONTEXT', None)
+        os.environ.update(managed_environment(BUILDS))
+        invoke(sys.executable, '-B', '-m', 'host.devtools.toolchain', '--builds', str(BUILDS))
+        from host.lifecycle.craftmaster_dependency import build_craftmaster
+        build_craftmaster(BUILDS, targets=('mac',))
+        from host.codeoss.producer import ensure_codeoss
+        ensure_codeoss(REPO)
+        from host.lifecycle.assets_dependency import build_voxel_browser
+        build_voxel_browser(BUILDS)
+        invoke(sys.executable, '-B', str(REPO / 'Cinter'), 'host', 'build', '--application-shell')
+        invoke(sys.executable, '-B', str(REPO / 'host/linux/lifecycle.py'), 'verify')
+        invoke(sys.executable, '-B', str(REPO / 'Cinter'), 'host', 'stage')
+        invoke(sys.executable, '-B', '-m', 'host.mac.mac_app', 'stage', '--builds', str(BUILDS))
+        # Build only uses Setup-provisioned t; no ARM64 c, image creation, or packages.
+        with managed_amd64_backend(BUILDS, setup=False) as docker:
+            build_craftmaster(BUILDS, targets=('linux', 'win'), docker=docker)
+            invoke(sys.executable, '-B', '-m', 'host.lifecycle.cross_build', '--builds', str(BUILDS))
+            from host.linux.linux_runner import build_terminal
+            build_terminal(BUILDS, docker=docker,
+                           logfile=application_root() / 'Logs/CinterForgeTerminal/linux-native-build.log')
+            from host.infinitemac.launcher_setup import build as build_infinitemac_hd
+            build_infinitemac_hd(BUILDS)
+        from host.lifecycle.universal_package import build_four
+        report = build_four(BUILDS, targets=('mac', 'linux', 'win'))
+        if not {'mac', 'linux', 'win'} <= set(report['artifacts']):
+            raise RuntimeError('Build did not capture all three native app outputs')
+        return 0
+    if argv == ['build', '68k']:
+        if platform.system() != 'Darwin':
+            raise RuntimeError('68K cross compilation requires the macOS-owned Setup toolchain')
+        from host.mac.mac_bootstrap import managed_environment
+        from host.lifecycle.amd64_backend import managed_amd64_backend
+        os.environ.pop('DOCKER_CONTEXT', None)
+        os.environ.update(managed_environment(BUILDS))
+        with managed_amd64_backend(BUILDS, setup=False):
+            from host.infinitemac.launcher_setup import build as build_infinitemac_hd
+            build_infinitemac_hd(BUILDS)
+        return 0
+    if argv == ['stage', '68k']:
+        from host.infinitemac.launcher_setup import stage as stage_infinitemac_hd
+        stage_infinitemac_hd(BUILDS)
+        return 0
+    if argv == ['status', 'all']:
+        # Read-only: useful even when a previous Build/Stage stopped midway.
+        import json
+        from host.lifecycle.universal_package import status_four
+        print(json.dumps(status_four(BUILDS), indent=2, sort_keys=True), flush=True)
+        return 0
+    if argv in (['stage', 'win'], ['stage', 'linux']):
+        from host.lifecycle.unpacked_release import stage_four
+        stage_four(BUILDS, targets=(argv[1],))
+        _runtime_environment_for_apps('stage', (argv[1],))
+        return 0
+    if argv in (['stage', 'all'], ['stage', 'cfterminal', 'all']):
+        if not BUILDS.is_dir():
+            raise RuntimeError('No Setup/Build outputs to stage; run ./Cinter all all')
+        from host.lifecycle.universal_package import stage_four
+        stage_four(BUILDS)
+        _runtime_environment_for_apps('stage', ('mac', 'linux', 'win'))
+        from host.infinitemac.launcher_setup import stage as stage_infinitemac_hd
+        stage_infinitemac_hd(BUILDS)
+        return 0
+    if (len(argv) in (2, 3, 4) and argv[0] == 'all' and
+            argv[1] in ('mac', 'win', 'linux', 'all') and
+            (len(argv) == 2 or (len(argv) >= 3 and argv[2] == 'publish' and
+             (len(argv) == 3 or argv[3] in ('dryrun', 'internal', 'beta', 'release'))))):
+        selected = argv[1]
+        publish_mode = (argv[3] if len(argv) == 4 else
+                        'dryrun' if len(argv) == 3 else None)
+        # A real native acceptance run cannot share the desktop HTTP port.
+        # Check before Setup/Build/Stage, rather than after signing and copying.
+        if selected in ('mac', 'all') and platform.system() == 'Darwin':
+            from host.mac.mac_app import require_native_ui_port_free
+            require_native_ui_port_free()
+        # Public beta and release use the same Developer ID signing inputs.
+        # The publishing channel changes destination, never app entitlements.
+        if (selected in ('mac', 'all') and publish_mode in ('beta', 'release') and
+                platform.system() == 'Darwin'):
+            # The BUILDER's missing Apple signing private key must stop a
+            # Release *before* hours of Setup/Build/Stage, not at DMG stapling.
+            from host.mac.xcode_signing import release_signing_environment
+            signing = release_signing_environment()
+            if not (os.environ.get('CINTER_MAC_SIGN_IDENTITY') or
+                    signing.get('CINTER_MAC_SIGN_IDENTITY')):
+                raise RuntimeError('BUILDER has no usable Developer ID Application private key in Keychain. '
+                                   'Import the signing identity with its .p12 private key before public Mac Publish.')
+            from host.mac.xcode_signing import require_installer_signing_access
+            require_installer_signing_access(BUILDS)
+        invoke(sys.executable, '-B', str(REPO / 'Cinter'), 'setup', 'all' if selected == 'all' else selected)
+        invoke(sys.executable, '-B', str(REPO / 'Cinter'), 'build', selected)
+        invoke(sys.executable, '-B', str(REPO / 'Cinter'), 'stage', selected)
+        # Target-specific Test checks that target's Build/Stage receipt and
+        # native or cross-compiled launcher, never another platform's artifacts.
+        invoke(sys.executable, '-B', str(REPO / 'Cinter'), 'test', selected)
+        if publish_mode is not None:
+            print(f'[CinterForgeTerminal] {selected} Test PASS; publishing {publish_mode}', flush=True)
+            invoke(sys.executable, '-B', str(REPO / 'Cinter'), 'publish',
+                   'cfterminal', selected, publish_mode)
+        return 0
+    if len(argv) == 2 and argv[0] in ('stage', 'test', 'launch') and argv[1] == 'mac':
+        if platform.system() != 'Darwin':
+            raise RuntimeError('Mac application lifecycle requires macOS')
+        if argv[0] == 'test':
+            from host.mac.mac_app import require_native_ui_port_free
+            require_native_ui_port_free()
+        from host.mac.mac_bootstrap import managed_environment
+        os.environ.pop('DOCKER_CONTEXT', None)
+        os.environ.update(managed_environment(BUILDS))
+        action = argv[0]
+        if action == 'stage':
+            from host.lifecycle.universal_package import stage_four
+            stage_four(BUILDS, targets=('mac',))
+            _runtime_environment_for_apps('stage', ('mac',))
+        else:
+            if action == 'test':
+                # Native Mac acceptance only. Full-release guest acceptance is
+                # enabled by the existing test all orchestrator. No provisioning.
+                _runtime_environment_for_apps('test', ('mac',))
+                from host.lifecycle.universal_package import _installed_release_path, application_root_path, APP_ROOTS, HOST_RELEASE
+                from host.lifecycle.craftmaster_dependency import (verify_embedded_craftmaster, verify_current_embedded_dependencies)
+                app = _installed_release_path(application_root_path(), 'mac', HOST_RELEASE) / APP_ROOTS['mac']
+                verify_embedded_craftmaster(app, 'mac')
+                verify_current_embedded_dependencies(BUILDS, app, 'mac')
+                _run_automated_regression_tests()
+            else:
+                invoke(sys.executable, '-B', '-m', 'host.mac.mac_app', action,
+                       '--builds', str(BUILDS))
+        return 0
+    if len(argv) == 2 and argv[0] == 'build' and argv[1] in ('mac', 'linux', 'win'):
+        target = argv[1]
+        from host.lifecycle.webapp_dependency import workspace_site_files
+        workspace_site_files(BUILDS)
+        _runtime_environment_for_apps('build', (target,))
+        native = {'Darwin': 'mac', 'Linux': 'linux', 'Windows': 'win'}.get(platform.system())
+        if target == 'mac' and native == 'mac':
+            from host.mac.mac_bootstrap import managed_environment
+            os.environ.pop('DOCKER_CONTEXT', None)
+            os.environ.update(managed_environment(BUILDS))
+            invoke(sys.executable, '-B', '-m', 'host.devtools.toolchain', '--builds', str(BUILDS))
+            from host.lifecycle.craftmaster_dependency import build_craftmaster
+            build_craftmaster(BUILDS, targets=('mac',))
+            from host.codeoss.producer import ensure_codeoss
+            ensure_codeoss(REPO)
+            from host.lifecycle.assets_dependency import build_voxel_browser
+            build_voxel_browser(BUILDS)
+            invoke(sys.executable, '-B', str(REPO / 'Cinter'), 'host', 'build', '--application-shell')
+            invoke(sys.executable, '-B', str(REPO / 'Cinter'), 'host', 'stage')
+            invoke(sys.executable, '-B', '-m', 'host.mac.mac_app', 'stage', '--builds', str(BUILDS))
+        elif target == 'win' and native in ('mac', 'linux'):
+            if native == 'mac':
+                from host.mac.mac_bootstrap import managed_environment
+                os.environ.pop('DOCKER_CONTEXT', None)
+                os.environ.update(managed_environment(BUILDS))
+            from host.codeoss.producer import ensure_codeoss
+            ensure_codeoss(REPO)
+            from host.lifecycle.assets_dependency import build_asset_engine
+            build_asset_engine(BUILDS)
+            from host.lifecycle.amd64_backend import managed_amd64_backend
+            with managed_amd64_backend(BUILDS, setup=False) as docker:
+                from host.lifecycle.craftmaster_dependency import build_craftmaster
+                build_craftmaster(BUILDS, targets=('win',), docker=docker)
+                invoke(sys.executable, '-B', '-m', 'host.lifecycle.cross_build', '--builds', str(BUILDS))
+        elif target == 'linux' and native == 'mac':
+            from host.mac.mac_bootstrap import managed_environment
+            os.environ.pop('DOCKER_CONTEXT', None)
+            os.environ.update(managed_environment(BUILDS))
+            from host.codeoss.producer import ensure_codeoss
+            ensure_codeoss(REPO)
+            from host.lifecycle.assets_dependency import build_asset_engine
+            build_asset_engine(BUILDS)
+            from host.lifecycle.amd64_backend import managed_amd64_backend
+            from host.linux.linux_runner import build_terminal
+            with managed_amd64_backend(BUILDS, setup=False) as docker:
+                from host.lifecycle.craftmaster_dependency import build_craftmaster
+                build_craftmaster(BUILDS, targets=('linux',), docker=docker)
+                build_terminal(BUILDS, docker=docker,
+                               logfile=application_root() / 'Logs/CinterForgeTerminal/linux-native-build.log')
+        elif target == native:
+            from host.codeoss.producer import ensure_codeoss
+            ensure_codeoss(REPO)
+            from host.lifecycle.assets_dependency import build_voxel_browser
+            build_voxel_browser(BUILDS)
+            invoke(sys.executable, '-B', '-m', 'host.devtools.toolchain', '--builds', str(BUILDS))
+            invoke(sys.executable, '-B', str(REPO / 'Cinter'), 'host', 'build', '--application-shell')
+        else:
+            raise RuntimeError(f'Target {target} requires its native/cross runner')
+        from host.lifecycle.unpacked_release import build_four
+        build_four(BUILDS, targets=(target,))
+        return 0
+    if argv == ['setup', '68k']:
+        BUILDS.mkdir(parents=True, exist_ok=True)
+        from host.lifecycle.unpacked_release import setup_restore_if_needed
+        setup_restore_if_needed(BUILDS)
+        from host.infinitemac.launcher_setup import setup_check
+        setup_check(BUILDS)
+        return 0
+    if (len(argv) in (2, 3, 4) and argv[:2] == ['all', '68k'] and
+            (len(argv) == 2 or (len(argv) >= 3 and argv[2] == 'publish' and
+             (len(argv) == 3 or argv[3] in ('dryrun', 'internal', 'beta', 'public', 'release'))))):
+        # Scoped 68K lifecycle: no Lagomorph pull, Bedrock, CraftMaster,
+        # Windows/macOS/Linux app build, signing or notarization.
+        channel = argv[3] if len(argv) == 4 else 'dryrun' if len(argv) == 3 else None
+        for action in ('setup', 'build', 'stage'):
+            invoke(sys.executable, '-B', str(REPO / 'Cinter'), action, '68k')
+        if channel is not None:
+            invoke(sys.executable, '-B', str(REPO / 'Cinter'),
+                   'publish', 'cfterminal', '68k', channel)
+        return 0
+    if argv == ['test', '68k']:
+        from host.infinitemac.launcher_setup import verify_staged
+        staged = verify_staged(BUILDS)
+        print('[Cinter test] PASS 68k: sealed staged HFS application disk ' +
+              staged['sha256'], flush=True)
+        return 0
+    if argv == ['windows', 'cross-test']:
+        # Windows PE compilation and CLI execution under Wine. WebView2 GUI
+        # acceptance is deferred to native Windows; require the staged t VM.
+        if platform.system() not in ('Darwin', 'Linux'):
+            raise RuntimeError('windows cross-test requires macOS or Linux')
+        BUILDS.mkdir(parents=True, exist_ok=True)
+        from host.lifecycle.amd64_backend import managed_amd64_backend
+        with managed_amd64_backend(BUILDS, setup=False):
+            invoke(sys.executable, '-B', '-m', 'host.lifecycle.cross_build',
+                   '--builds', str(BUILDS))
+        return 0
+    if argv == ['toolchain', 'check']:
+        invoke(sys.executable, '-B', '-m', 'host.devtools.toolchain',
+               '--builds', str(BUILDS),
+               *(['--require-cross'] if platform.system() == 'Darwin' else []))
+        return 0
+    if argv[:2] == ['install', 'devtools']:
+        from webapp.runtime.CinterForgePaths import DEVTOOLS_COMPONENTS
+        options = argv[2:]
+        approved = bool(options and options[-1] == '--yes')
+        if approved:
+            options = options[:-1]
+        component = options[0] if options else 'all'
+        if len(options) > 1 or component not in (*DEVTOOLS_COMPONENTS, 'all'):
+            raise ValueError('Usage: ./Cinter install devtools [component|all] [--yes]')
+        if not approved and (sys.stdin is None or not sys.stdin.isatty()):
+            raise RuntimeError(f'DevTools installation requires confirmation in Terminal; '
+                               f'run ./Cinter install devtools {component} interactively or explicitly add --yes')
+        sys.path.insert(0, str(REPO / 'webapp'))
+        try:
+            from runtime.CinterForgeDevTools import _install_devtools_components
+            return _install_devtools_components(BUILDS, component=component, confirm=not approved,
+                distribution=os.environ.get('CINTER_DEVTOOLS_DISTRIBUTION',
+                    'https://cinterforge.ucreg.io/CinterForgeTerminal/Distribution/beta'))
+        finally:
+            sys.path.pop(0)
+    if argv in (['verify', 'public'], ['verify', 'release'], ['verify', 'beta']):
+        from host.lifecycle.universal_package import verify_public_four, update_readme_public_downloads
+        selected = 'beta' if argv[1] == 'beta' else 'public'
+        receipt = (verify_public_four(BUILDS, channel='beta') if selected == 'beta'
+                   else verify_public_four(BUILDS))
+        if selected == 'public':
+            # Only verified production publishes update the customer README.
+            changed = update_readme_public_downloads(REPO / 'README.md', receipt)
+            print('[CinterForgeTerminal] README download links ' +
+                  ('updated' if changed else 'already current'), flush=True)
+        print('[CinterForgeTerminal] ' + argv[1] + ' HTTP VERIFIED for ' +
+              receipt['release'], flush=True)
+        return 0
+    if argv in (['publish', 'lagomorph'], ['publish', 'lagomorph', 'public']):
+        # Public HFS images AND complete private original source (internal CDN).
+        from host.lifecycle.universal_package import publish_lagomorph
+        publish_lagomorph(BUILDS)
+        return 0
+    if argv == ['pull', 'lagomorph', 'source']:
+        from host.lagomorph.lagomorph_cloudflare import pull_lagomorph
+        pull_lagomorph(BUILDS, source_only=True)
+        return 0
+    if argv in (['pull', 'lagomorph'], ['pull', 'lagomorph', 'internal']):
+        from host.lagomorph.lagomorph_cloudflare import pull_lagomorph
+        pull_lagomorph(BUILDS)
+        return 0
+    if argv[:2] == ['publish', 'devtools']:
+        from webapp.runtime.CinterForgePaths import DEVTOOLS_COMPONENTS
+        from host.lifecycle.target_publish import publish_devtools
+        options = argv[2:]
+        component = options.pop(0) if options and options[0] in (*DEVTOOLS_COMPONENTS, 'all') else 'all'
+        if len(options) > 1:
+            raise ValueError('Usage: ./Cinter publish devtools [component|all] [channel]')
+        channel = {'public': 'release'}.get(options[0], options[0]) if options else 'dryrun'
+        if channel not in ('dryrun', 'internal', 'beta', 'release'):
+            raise ValueError('Invalid DevTools publication channel: ' + channel)
+        publish_devtools(BUILDS, component=component, channel=channel)
+        return 0
+    if argv and argv[0] == 'publish':
+        # No destination is a safe dry run, never a public upload. The app
+        # argument is the canonical lifecycle syntax; legacy aliases remain
+        # accepted for existing scripts but are not advertised.
+        options = argv[1:]
+        if options and options[0] == 'cfterminal':
+            options = options[1:]
+        target = 'all'
+        if options and options[0] in ('mac', 'win', 'linux', '68k', 'devtools', 'all'):
+            target, options = options[0], options[1:]
+        if len(options) > 1:
+            raise ValueError('Usage: ./Cinter publish cfterminal [mac|win|linux|68k|devtools|all] [dryrun|internal|beta|public]')
+        selected = {'public': 'release'}.get(options[0], options[0]) if options else 'dryrun'
+        if selected not in ('dryrun', 'internal', 'beta', 'release'):
+            raise ValueError('Usage: ./Cinter publish cfterminal [mac|win|linux|68k|devtools|all] [dryrun|internal|beta|public]')
+        # No beta-specific signing override: both public channels package the
+        # already-built Developer ID signed Mac app with identical entitlements.
+        if selected in ('release', 'beta') and target in ('all', 'mac') and platform.system() == 'Darwin':
+            from host.mac.xcode_signing import release_signing_environment
+            for name, value in release_signing_environment().items():
+                if value and not os.environ.get(name):
+                    os.environ[name] = value
+            # Check/establish the *separate* Apple notarization credential
+            # before Windows MSI packaging (or any public R2 mutation). This
+            # works from the real Mac Bash PTY in the installed Terminal app.
+            from host.mac.xcode_signing import require_installer_signing_access, ensure_public_notary_profile
+            require_installer_signing_access(BUILDS)
+            ensure_public_notary_profile(BUILDS)
+        if target == 'all':
+            # A complete multi-platform Publish must not silently omit the
+            # System 7+ application. Fail early if 68K was not Build/Stage'd.
+            from host.infinitemac.launcher_setup import verify_staged
+            verify_staged(BUILDS)
+            if selected in ('beta', 'release') and not os.environ.get('CINTER_MAC_SIGN_IDENTITY', '').strip():
+                raise RuntimeError('BUILDER has no usable Developer ID Application signing identity/private key. '
+                                   'Import the matching .p12 into its Keychain before public Mac Release; '
+                                   'refusing to publish an unstapled DMG.')
+            from host.lifecycle.universal_package import publish_four
+            channel = {'internal': 'dev', 'release': 'public'}.get(selected, selected)
+            # Publish prepares application artifacts (including MSI-only Windows
+            # ZIP) before any Cloudflare upload. DevTools is independent.
+            report = publish_four(BUILDS, channel=channel)
+            # The legacy four-artifacts.json format remains intact. Publish
+            # the 68K raw HFS image as a fifth, independently sealed target in
+            # the *same* Distribution prefix (never via Assets/content packs).
+            from host.lifecycle.target_publish import publish as publish_target
+            published_68k = publish_target(BUILDS, target='68k', channel=selected)
+            print('[CinterForgeTerminal] 68K application publication: ' +
+                  published_68k.get('prefix', 'dryrun'), flush=True)
+            if selected == 'release':
+                from host.lifecycle.universal_package import update_readme_public_downloads
+                changed = update_readme_public_downloads(REPO / 'README.md', report)
+                print('[CinterForgeTerminal] README download links ' +
+                      ('updated' if changed else 'already current'), flush=True)
+        else:
+            from host.lifecycle.target_publish import publish
+            report = publish(BUILDS, target=target, channel=selected)
+        if selected == 'dryrun':
+            print(f'[CinterForgeTerminal] DRY RUN {target}: packages verified; no uploads', flush=True)
+            return 0
+        print('[CinterForgeTerminal] ' + target + ' Cloudflare ' + selected +
+              ' R2 round-trip VERIFIED: ' + report['bucket'] + '/' + report['prefix'], flush=True)
+        return 0
+    if argv in (['fetch', 'all'], ['fetch', 'public']):
+        from host.lifecycle.universal_package import fetch_four
+        channel = 'public' if argv[1] == 'public' else 'dev'
+        report = fetch_four(BUILDS, channel=channel)
+        print('[CinterForgeTerminal] Downloaded ' + channel + ' four verified packages into Builds for '
+              + report['release'], flush=True)
+        return 0
+    if argv in (['test', 'win'], ['test', 'linux']):
+        import json as _json
+        from host.lifecycle.unpacked_release import _load, _installed_state
+        from host.lifecycle.universal_package import _installed_release_path, application_root_path, APP_ROOTS
+        target = argv[1]
+        from host.linux.guest_inputs import official_bedrock_archive
+        archive = official_bedrock_archive(REPO, target)
+        print(f'[BEDROCK TEST] Verified offline {target} official server archive: {archive}', flush=True)
+        record = _load(BUILDS, __import__('host.lifecycle.universal_package', fromlist=['HOST_RELEASE']).HOST_RELEASE)
+        info = record.get('targets', {}).get(target)
+        if not info:
+            raise RuntimeError(f'Missing {target} Build receipt; Build this target first')
+        root = _installed_release_path(application_root_path(), target, record['release'])
+        staged = _json.loads((root / 'stage-receipt.json').read_text('utf-8'))
+        if staged.get('build_fingerprint') != info['fingerprint'] or staged.get('installed_state') != _installed_state(root, info['files']):
+            raise RuntimeError(f'{target} Stage receipt does not match Build')
+        executable = root / APP_ROOTS[target] / ('CinterForge Terminal.exe' if target == 'win' else 'CinterForge Terminal')
+        magic = b'MZ' if target == 'win' else b'\x7fELF'
+        with executable.open('rb') as stream:
+            if stream.read(len(magic)) != magic:
+                raise RuntimeError(f'{target} staged native launcher has invalid executable magic')
+        # A release must carry its platform-matched native CraftMaster CLI
+        # and exact data closure; Setup's downloaded receipt alone is not proof.
+        from host.lifecycle.craftmaster_dependency import verify_embedded_craftmaster
+        app = root / APP_ROOTS[target]
+        verify_embedded_craftmaster(app, target)
+        from host.lifecycle.craftmaster_dependency import verify_current_embedded_dependencies
+        verify_current_embedded_dependencies(BUILDS, app, target)
+        from host.lifecycle.webapp_dependency import verify_workspace_site
+        verify_workspace_site(BUILDS, app / 'Builds')
+        # Source freshness is target-scoped: Mac Test checks Mac, while the
+        # Windows/Linux tests compare only their own installed HTTP modules.
+        from host.lifecycle.test import verify_staged_asset_modules, verify_staged_zeroconf_library
+        verify_staged_asset_modules(app, target, record['release'])
+        verify_staged_zeroconf_library(app, target, record['release'])
+        from host.lifecycle.test import verify_staged_java_runtime
+        verify_staged_java_runtime(BUILDS, app, target, record['release'])
+        _runtime_environment_for_apps('test', (target,))
+        if target == 'win':
+            from host.windows.msi_installer import _check_tools, test as test_msi
+            try:
+                # A previous Test invocation can provide verified, reusable
+                # compiler evidence. No Setup receipt is accepted here.
+                _check_tools(BUILDS)
+            except RuntimeError:
+                # A scoped `all win` still runs the real MSI acceptance inside
+                # Test, without requiring a prior `test mac` invocation.
+                from host.lifecycle.amd64_backend import managed_amd64_backend
+                with managed_amd64_backend(BUILDS, setup=False):
+                    test_msi(BUILDS)
+                _check_tools(BUILDS)
+        print(f'[Cinter test] PASS {target}: staged executable, Build receipt and tools verified; '
+              'native GUI/install/Java hosting acceptance is separate', flush=True)
+        return 0
+    if argv == ['test', 'all']:
+        # Native Mac UI/hosting and shared guest sessions run once. Foreign
+        # staged artifacts are verified separately, without repeating hosting.
+        # This is not native Windows/Linux GUI or hosting certification.
+        if platform.system() != 'Darwin':
+            raise RuntimeError('The four-artifact automated Test orchestrator requires macOS')
+        from host.mac.mac_app import require_native_ui_port_free
+        require_native_ui_port_free()
+        previous = os.environ.get('CINTER_TEST_FULL_RELEASE')
+        os.environ['CINTER_TEST_FULL_RELEASE'] = '1'
+        try:
+            invoke(sys.executable, '-B', str(REPO / 'Cinter'), 'test', 'mac')
+        finally:
+            if previous is None:
+                os.environ.pop('CINTER_TEST_FULL_RELEASE', None)
+            else:
+                os.environ['CINTER_TEST_FULL_RELEASE'] = previous
+        invoke(sys.executable, '-B', str(REPO / 'Cinter'), 'test', 'linux')
+        invoke(sys.executable, '-B', str(REPO / 'Cinter'), 'test', 'win')
+        invoke(sys.executable, '-B', str(REPO / 'Cinter'), 'test', '68k')
+        from host.lifecycle.unpacked_release import status_four
+        from host.lifecycle.universal_package import _installed_release_path, application_root_path, APP_ROOTS, HOST_RELEASE
+        from host.lifecycle.craftmaster_dependency import verify_embedded_craftmaster
+        steam = application_root_path()
+        for target in ('mac', 'linux', 'win'):
+            verify_embedded_craftmaster(
+                _installed_release_path(steam, target,
+                    HOST_RELEASE) / APP_ROOTS[target], target)
+        result = status_four(BUILDS)
+        if not result['complete_build_receipt'] or not result['complete_stage_receipt']:
+            raise RuntimeError('Automated Test requires three built and staged native releases; '
+                               'run ./Cinter all all. Stage state: ' +
+                               str(result['installed_destination']))
+        if not all(item['build_present'] and item['installed_app_root_present']
+                   for item in result['targets'].values()):
+            raise RuntimeError('Automated Test found missing unpacked native builds or staged apps')
+        print('[Cinter test] PASS Mac native UI/hosting, shared guest sessions, three verified '
+              'native Build/Stage receipts and 68K disk; Windows/Linux native GUI/hosting separate', flush=True)
+        return 0
+    raise ValueError('Usage: ./Cinter build|run|debug|all dev\n'
+                     '       ./Cinter debug dev # Build/Stage, local Full developer server and browser\n'
+                     '       ./Cinter run local # shared WebApp owner\n'
+                     '       ./Cinter pull|content [dev] # local repository/content refresh\n'
+                     '       ./Cinter host <legacy-host-action> [options]\n'
+                     '       ./Cinter all devtools [publish <channel>] # independent SDK product\n'
+                     '       ./Cinter setup|build|stage|test devtools\n'
+                     '       ./Cinter setup all\n'
+                     '       ./Cinter setup testgrounds # refresh only the beta server fixture\n'
+                     '       ./Cinter report|setup|publish assets|stories|content internal [--select RESOURCE] [--replace]\n'
+                     '       ./Cinter setup worlds [internal|beta|release]\n'
+                     '       ./Cinter worlds [internal|beta|release]\n'
+                     '       ./Cinter publish world ["<worldname>" <internal|beta|release|all>]\n'
+                     '       ./Cinter toolchain check\n'
+                     '       ./Cinter build cfterminal all # 3 native apps, unpacked; DevTools independent\n'
+                     '       ./Cinter reboot server|docker|colima|app # restart only, no build\n'
+                     '       ./Cinter stage all  # copy unpacked Builds into Steam install_root\n'
+                     '       ./Cinter status all # unpacked Build/Stage receipts (read-only)\n'
+                     '       ./Cinter all mac    # setup, build/stage/test Mac only; no publish\n'
+                     '       ./Cinter all all    # setup, build, stage, native Mac test; no publish\n'
+                     '       ./Cinter all mac|win|linux|68k|devtools|all publish [internal|beta|public] # omitted mode = dryrun\n'
+                     '       ./Cinter setup 68k # fast offline check of installed Retro68/HFS inputs\n'
+                     '       ./Cinter build mac|linux|win|68k\n'
+                     '       ./Cinter stage|test 68k # verify raw HFS app disk, no ZIP\n'
+                     '       ./Cinter stage|test|launch|all mac\n'
+                     '       ./Cinter windows cross-test\n'
+                     '       ./Cinter publish cfterminal [mac|win|linux|68k|devtools|all] [dryrun|internal|beta|public] # default dryrun\n'
+                     '       ./Cinter verify beta|public # retry unsigned HTTP; no archive re-upload\n'
+                     '       ./Cinter publish lagomorph public # public HFS media + private Builds/Lagomorph to internal CDN\n'
+                     '       ./Cinter pull lagomorph source # explicit internal source refresh (Setup bootstraps missing tree)\n'
+                     '       ./Cinter pull lagomorph    # private source + public HFS media into Builds\n'
+                     '       ./Cinter fetch all       # fetch published ZIPs into Builds (Setup only)\n'
+                     '       ./Cinter fetch public    # production R2 -> Builds Distribution\n'
+                     '       ./Cinter install devtools [mac|win|linux|vm-mac|vm-guests|68k|shared|all] [--yes]\n'
+                     '       ./Cinter launch cinterforge-os linuxkit Release --server <directory>')
+
+
+# =============================================================================
+# SOURCE REPOSITORY MANAGEMENT (formerly build/fork.py)
+# =============================================================================
+# This code is a leaf of the lifecycle, not part of runtime/guest startup.
+# It never mutates already-present sources: new clones use a managed branch.
+def _source_destination_for(name: str, upstream_repo: str) -> str:
+    """Resolve the maintained fork name from the app ID, not the upstream URL."""
+    return SOURCE_MAINTAINED_FORKS.get(name.casefold().replace("-", "").replace(" ", ""), _source_fork_destination(upstream_repo))
+
+
+def _source_fork_destination(repo_name: str) -> str:
+    # SteamTinkerLaunch is deliberately branded differently from upstream.
+    return "cinterforge-steamtinkerlaunch" if repo_name == "steamtinkerlaunch" else repo_name
+
+
+def _source_create_github_fork(upstream: str, repo_name: str, app_name: str) -> None:
+    """Create upstream fork and rename only when the registry requests a distinct name."""
+    _source_command("gh", "repo", "fork", upstream, "--org", SOURCE_ORGANIZATION, "--clone=false")
+    destination = _source_destination_for(app_name, repo_name)
+    if destination != repo_name:
+        _source_command("gh", "api", "-X", "PATCH", f"repos/{SOURCE_ORGANIZATION}/{repo_name}",
+                "-f", f"name={destination}")
+
+
+def _source_load_repositories() -> dict[str, tuple[str, str, str, str]]:
+    if not SOURCE_REPOSITORIES_CSV.is_file():
+        raise RuntimeError(f"Terminal source manifest missing: {SOURCE_REPOSITORIES_CSV}")
+    result: dict[str, tuple[str, str, str, str]] = {}
+    with SOURCE_REPOSITORIES_CSV.open(newline="", encoding="utf-8-sig") as fp:
+        for row in csv.DictReader(fp):
+            name = (row.get("Name") or "").strip()
+            remote = (row.get("Git Repo URL") or "").strip()
+            if not name or not remote:
+                continue
+            parsed = urlparse(remote)
+            parts = parsed.path.removesuffix(".git").strip("/").split("/")
+            if parsed.scheme != "https" or not parsed.hostname or not parts or not parts[-1]:
+                raise RuntimeError(f"Invalid Git Repo URL for {name}: {remote}")
+            repo = parts[-1]
+            if not re.fullmatch(r"[A-Za-z0-9_.-]+", repo) or repo in (".", ".."):
+                raise RuntimeError(f"Invalid repository folder name for {name}: {repo}")
+            key = name.casefold().replace(" ", "").replace("-", "")
+            if key in result:
+                raise RuntimeError(f"Duplicate Terminal source repository: {name}")
+            # The CSV's Git Repo URL is the authoritative upstream. Some projects
+            # also publish an official GitHub mirror suitable for GitHub forking.
+            # Never infer a GitHub mirror from a non-GitHub URL.
+            github_mirror = (row.get("GitHub Fork Source URL") or "").strip()
+            if github_mirror:
+                mirror_repo = _source_github_path(github_mirror).rsplit("/", 1)[-1]
+                if mirror_repo.casefold() != repo.casefold():
+                    raise RuntimeError(
+                        f"GitHub fork source for {name} has different repo name: {github_mirror}"
+                    )
+            acquisition = (row.get("Source Acquisition") or "source").strip().casefold()
+            if acquisition not in ("source", "prebuilt"):
+                raise RuntimeError(f"Invalid Source Acquisition for {name}: {acquisition}")
+            result[key] = (remote, repo, github_mirror, acquisition)
+    return result
+
+
+
+def _source_command(*argv: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+    result = subprocess.run(argv, text=True, capture_output=True, check=False, env=env)
+    if result.returncode:
+        raise RuntimeError(f"{' '.join(argv)} failed: {(result.stderr or result.stdout).strip()}")
+    return result
+
+
+
+def _source_checkout_development_branch(target: Path) -> None:
+    """Create/check out the CinterForge development branch in a fresh clone.
+
+    When a fork already publishes origin/cinterforge/cinterforge, track it.
+    Some upstream forks have their default branch named `cinterforge`; Git
+    cannot keep refs/heads/cinterforge alongside refs/heads/cinterforge/cinterforge.
+    Rename that fresh clone's local branch rather than losing its commit.
+    Never change an existing checkout: this helper runs only after cloning.
+    """
+    remote_branch = f"refs/remotes/origin/{SOURCE_DEVELOPMENT_BRANCH}"
+    has_remote = subprocess.run(
+        ["git", "-C", str(target), "show-ref", "--verify", "--quiet", remote_branch],
+        check=False,
+    ).returncode == 0
+    local_branch = _source_command("git", "-C", str(target), "branch", "--show-current").stdout.strip()
+    if local_branch == SOURCE_DEVELOPMENT_BRANCH:
+        # A fork can already designate the requested branch as its default.
+        pass
+    elif local_branch == "cinterforge":
+        # A local `cinterforge` ref blocks creation of `cinterforge/...`.
+        # This is a brand-new clone, so renaming cannot affect user edits.
+        _source_command("git", "-C", str(target), "branch", "-m", SOURCE_DEVELOPMENT_BRANCH)
+        if not has_remote:
+            # Git preserves the renamed branch's upstream configuration. Do not
+            # accidentally push this new branch into origin/cinterforge.
+            _source_command("git", "-C", str(target), "branch", "--unset-upstream", SOURCE_DEVELOPMENT_BRANCH)
+    elif has_remote:
+        _source_command("git", "-C", str(target), "switch", "--track", "-c", SOURCE_DEVELOPMENT_BRANCH,
+                f"origin/{SOURCE_DEVELOPMENT_BRANCH}")
+    else:
+        _source_command("git", "-C", str(target), "switch", "-c", SOURCE_DEVELOPMENT_BRANCH)
+    if has_remote:
+        _source_command("git", "-C", str(target), "branch", "--set-upstream-to",
+                f"origin/{SOURCE_DEVELOPMENT_BRANCH}", SOURCE_DEVELOPMENT_BRANCH)
+    else:
+        print(f"[Terminal clone] NOTE: origin/{SOURCE_DEVELOPMENT_BRANCH} is absent; created local "
+              f"{SOURCE_DEVELOPMENT_BRANCH} without pushing. Publish it explicitly when ready.", flush=True)
+    branch = _source_command("git", "-C", str(target), "branch", "--show-current").stdout.strip()
+    if branch != SOURCE_DEVELOPMENT_BRANCH:
+        raise RuntimeError(f"Expected branch {SOURCE_DEVELOPMENT_BRANCH!r}, got {branch!r}: {target}")
+    print(f"[Terminal clone] CHECKED OUT: {target} [{SOURCE_DEVELOPMENT_BRANCH}]", flush=True)
+
+
+def _source_clone_without_lfs_smudge(source: str, target: Path) -> None:
+    """Clone Git and checkout LFS pointer files without using a fork's LFS store.
+
+    GitHub forks can contain Git LFS pointers whose binary objects were not
+    copied into the fork's LFS storage. Fetching during checkout causes a 404
+    and leaves an incomplete worktree. Asset acquisition is a separate step.
+    """
+    env = os.environ.copy()
+    env["GIT_LFS_SKIP_SMUDGE"] = "1"
+    print(f"[Terminal clone] Git LFS checkout downloads skipped (source objects may live upstream): {source}", flush=True)
+    _source_command("git", "clone", "--progress", source, str(target), env=env)
+    _source_checkout_development_branch(target)
+
+
+def _source_gh_info(full_name: str) -> dict | None:
+    result = subprocess.run(["gh", "api", f"repos/{full_name}"], capture_output=True, text=True)
+    if result.returncode == 0:
+        return json.loads(result.stdout)
+    if "404" in result.stderr:
+        return None
+    raise RuntimeError(f"Cannot inspect {full_name}: {(result.stderr or result.stdout).strip()}")
+
+
+def _source_github_path(url: str) -> str:
+    parsed = urlparse(url)
+    parts = parsed.path.removesuffix(".git").strip("/").split("/")
+    if parsed.hostname != "github.com" or len(parts) != 2:
+        raise RuntimeError(f"GitHub organization forks require a GitHub upstream: {url}")
+    return "/".join(parts)
+
+
+
+def _source_external_git_source(url: str, mirror: str) -> bool:
+    """A CSV upstream without a declared GitHub mirror needs local source preparation."""
+    return not mirror and urlparse(url).hostname != "github.com"
+
+
+
+def _source_prepare_external_source(upstream_url: str, repo_name: str, name: str) -> None:
+    """Prepare a fresh, pushable source snapshot without moving Git submodules.
+
+    The upstream Git directory must stay in place: .git/modules owns the
+    submodule gitdirs and moving/deleting it breaks nested submodules.
+    An unborn development branch plus an empty index gives the next commit no parent,
+    while retaining the pinned gitlinks. Submodules are fetched during setup.
+    """
+    target = SOURCE_WORKSPACE_ROOT / _source_destination_for(name, repo_name)
+    if target.exists() or target.is_symlink():
+        # Never overwrite or mutate an existing directory. The user explicitly
+        # prefers to delete the failed checkout and re-run from scratch.
+        print(f"[Terminal fork] SKIP: existing local directory {target} (unchanged); remove it to start again", flush=True)
+        return
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    env = os.environ.copy()
+    env["GIT_LFS_SKIP_SMUDGE"] = "1"
+    print(f"[Terminal fork] Fetching current source {upstream_url} -> {target}", flush=True)
+    result = subprocess.run(
+        ["git", "clone", "--depth", "1", "--single-branch", "--no-tags", "--progress",
+         upstream_url, str(target)], env=env, check=False,
+    )
+    if result.returncode:
+        raise RuntimeError(f"Source clone failed ({result.returncode}); files preserved at {target}")
+
+    # Keep submodules as pinned gitlinks; setup handles fetching them for builds.
+    # There is no reason to download nested repositories for an initial commit.
+
+    # Do not silently turn Git LFS pointer files into supposed source assets.
+    lfs = subprocess.run(["git", "lfs", "version"], capture_output=True, text=True)
+    if lfs.returncode == 0:
+        # Submodules are not checked out here; inspect only the parent.
+        root_lfs = _source_command("git", "-C", str(target), "lfs", "ls-files").stdout
+        if root_lfs.strip():
+            raise RuntimeError(f"Git LFS pointers detected; no snapshot prepared. Checkout preserved at {target}")
+
+    # Preserve the upstream commit tree (including gitlink entries) in the index.
+    # Stage it as the first commit on an unborn development branch. No submodules need
+    # to be initialized, moved, or flattened. GitLab refs stay local.
+    if subprocess.run(["git", "-C", str(target), "show-ref", "--verify", "--quiet", f"refs/heads/{SOURCE_DEVELOPMENT_BRANCH}"]).returncode == 0:
+        raise RuntimeError(f"Upstream checkout already has a {SOURCE_DEVELOPMENT_BRANCH} branch; refusing to overwrite it: {target}")
+    snapshot_commit = _source_command("git", "-C", str(target), "rev-parse", "HEAD").stdout.strip()
+    snapshot_tree = _source_command("git", "-C", str(target), "rev-parse", "HEAD^{tree}").stdout.strip()
+    _source_command("git", "-C", str(target), "remote", "rename", "origin", "upstream")
+    _source_command("git", "-C", str(target), "remote", "add", "origin", f"https://github.com/{SOURCE_ORGANIZATION}/{_source_destination_for(name, repo_name)}.git")
+    _source_command("git", "-C", str(target), "symbolic-ref", "HEAD", f"refs/heads/{SOURCE_DEVELOPMENT_BRANCH}")
+    # read-tree keeps 160000-mode gitlinks even if submodule folders are empty.
+    # `git add -A` here can drop those gitlinks in an uninitialized clone.
+    _source_command("git", "-C", str(target), "read-tree", snapshot_tree)
+    staged = _source_command("git", "-C", str(target), "ls-files", "--stage").stdout
+    links = sum(line.startswith("160000 ") for line in staged.splitlines())
+    upstream_links = _source_command("git", "-C", str(target), "ls-tree", "-r", snapshot_commit).stdout
+    expected_links = sum(line.startswith("160000 ") for line in upstream_links.splitlines())
+    if links != expected_links:
+        raise RuntimeError(f"Expected {expected_links} submodule links, staged {links}; checkout preserved at {target}")
+    print(f"[Terminal fork] READY: {target} ({links} original upstream submodule links staged)", flush=True)
+    print("[Terminal fork] No commits or pushes made. Submodules remain uninitialized until setup.", flush=True)
+    print(f"[Terminal fork] Commit and push: cd {target} && git commit -m 'Initial CinterForge source' && git push -u origin {SOURCE_DEVELOPMENT_BRANCH}", flush=True)
+
+
+def _source_check_fork_existing(existing: dict, upstream: str, destination_name: str) -> None:
+    ancestors = {(existing.get("parent") or {}).get("full_name", "").casefold(),
+                 (existing.get("source") or {}).get("full_name", "").casefold()}
+    if not existing.get("fork") or upstream.casefold() not in ancestors:
+        raise RuntimeError(f"{destination_name} exists but is not a fork of {upstream}; refusing to overwrite")
+
+
+
+def _source_validate_local_sources(repositories: dict[str, tuple[str, str, str, str]], workspace: Path) -> list[str]:
+    """Read-only check for all required source checkouts, including broken paths.
+
+    No GitHub/network access, checkout, branch modification or implicit clone.
+    Directory existence alone is not proof of a usable source checkout.
+    """
+    missing: list[str] = []
+    visited: set[str] = set()
+    checked = 0
+    for name, (_, upstream_repo, _, acquisition) in repositories.items():
+        if acquisition != "source":
+            print(f"[Terminal clone all] SKIP {name}: acquisition={acquisition}", flush=True)
+            continue
+        target = workspace / _source_destination_for(name, upstream_repo)
+        if str(target).casefold() in visited:
+            continue
+        visited.add(str(target).casefold())
+        if target.is_symlink() or not target.is_dir() or not (target / '.git').exists():
+            reason = 'missing' if not target.exists() and not target.is_symlink() else 'not a Git checkout'
+            print(f"[Terminal clone all] MISSING {name}: {target} ({reason})", flush=True)
+            missing.append(str(target))
+            continue
+        probe = subprocess.run(['git', '-C', str(target), 'rev-parse', '--is-inside-work-tree'],
+                               capture_output=True, text=True, check=False)
+        if probe.returncode or probe.stdout.strip() != 'true':
+            print(f"[Terminal clone all] INVALID {name}: {target} (Git worktree unreadable)", flush=True)
+            missing.append(str(target))
+            continue
+        print(f"[Terminal clone all] PRESENT {name}: {target}", flush=True)
+        checked += 1
+    print(f"[Terminal clone all] DRY RUN SUMMARY: present={checked} missing_or_invalid={len(missing)}", flush=True)
+    if missing:
+        print('[Terminal clone all] Ubuntu Setup is blocked. Run ./Cinter clone all to obtain missing forks. '
+              'Existing broken checkout paths require manual repair; no source was changed.', file=sys.stderr, flush=True)
+    return missing
+
+
+def _source_repository_main(arguments: list[str]) -> int:
+    parser = argparse.ArgumentParser(description="CinterForge-owned maintained source forks and clones")
+    parser.add_argument("action", choices=("fork", "clone"))
+    parser.add_argument("repository", nargs="?", default="all", help="Terminal source ID or all")
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--resume-import", action="store_true", help="Deprecated: external sources now prepare a local checkout for manual push")
+
+    args = parser.parse_args(arguments)
+    if args.resume_import:
+        parser.error("--resume-import is obsolete; local source preparation never pushes to GitHub")
+    repositories = _source_load_repositories()
+    if args.repository.casefold() == 'all' and args.action == 'clone' and args.dry_run:
+        return 1 if _source_validate_local_sources(repositories, SOURCE_WORKSPACE_ROOT) else 0
+    if args.repository.casefold() == "all" and args.action == "fork":
+        # Inspect the organization first, including in dry-run. The command must
+        # never create a duplicate or misidentify an unrelated repository as a fork.
+        if not shutil.which("gh"):
+            raise RuntimeError("GitHub CLI 'gh' is required; install it and run gh auth login")
+        _source_command("gh", "auth", "status")
+        created = existing_count = excluded = unsupported = 0
+        failures = []
+        visited: set[str] = set()
+        for name, (url, repo_name, mirror, acquisition) in repositories.items():
+            if acquisition != "source":
+                print(f"[Terminal fork all] SKIP {name}: acquisition={acquisition}", flush=True)
+                excluded += 1
+                continue
+            fork_source = mirror or url
+            try:
+                external = _source_external_git_source(url, mirror)
+                upstream = None if external else _source_github_path(fork_source)
+                destination_name = f"{SOURCE_ORGANIZATION}/{_source_destination_for(name, repo_name)}"
+                if not external and _source_github_path(fork_source).casefold() == destination_name.casefold():
+                    print(f"[Terminal fork all] SKIP {name}: already CinterForge-owned repository", flush=True)
+                    existing_count += 1
+                    continue
+                if destination_name.casefold() in visited:
+                    print(f"[Terminal fork all] SKIP {name}: repository already handled ({destination_name})", flush=True)
+                    excluded += 1
+                    continue
+                visited.add(destination_name.casefold())
+                if external:
+                    target = SOURCE_WORKSPACE_ROOT / _source_destination_for(name, repo_name)
+                    if target.exists() or target.is_symlink():
+                        print(f"[Terminal fork all] SKIP {name}: local source already exists {target} (unchanged)", flush=True)
+                        existing_count += 1
+                    elif args.dry_run:
+                        print(f"[Terminal fork all] DRY RUN: prepare source {url} -> {target} (no GitHub push)", flush=True)
+                        created += 1
+                    else:
+                        _source_prepare_external_source(url, repo_name, name)
+                        created += 1
+                    continue
+                existing = _source_gh_info(destination_name)
+                if existing is not None:
+                    _source_check_fork_existing(existing, upstream, destination_name)
+                    print(f"[Terminal fork all] SKIP {name}: already forked https://github.com/{destination_name}", flush=True)
+                    existing_count += 1
+                    continue
+                if _source_gh_info(upstream) is None:
+                    raise RuntimeError(f"Upstream GitHub repository unavailable: {upstream}")
+                if args.dry_run:
+                    print(f"[Terminal fork all] DRY RUN: fork {fork_source} -> https://github.com/{destination_name}", flush=True)
+                else:
+                    print(f"[Terminal fork all] CREATE {name}: {fork_source} -> https://github.com/{destination_name}", flush=True)
+                    _source_create_github_fork(upstream, repo_name, name)
+                    print(f"[Terminal fork all] CREATED https://github.com/{destination_name}", flush=True)
+                created += 1
+            except (RuntimeError, OSError, ValueError, json.JSONDecodeError) as exc:
+                print(f"[Terminal fork all] FAILED {name}: {exc}", file=sys.stderr, flush=True)
+                failures.append(name)
+        print(f"[Terminal fork all] {'DRY RUN ' if args.dry_run else ''}SUMMARY: "
+              f"{'would_create' if args.dry_run else 'created'}={created} "
+              f"already_forked={existing_count} prebuilt_or_duplicate={excluded} "
+              f"unsupported={unsupported} failed={len(failures)}", flush=True)
+        return 1 if failures else 0
+    if args.repository.casefold() == "all":
+        failures = []
+        cloned = skipped = excluded = 0
+        for name, (url, repo_name, mirror, acquisition) in repositories.items():
+            target = SOURCE_WORKSPACE_ROOT / _source_destination_for(name, repo_name)
+            if acquisition != "source":
+                print(f"[Terminal clone all] SKIP {name}: acquisition={acquisition}", flush=True)
+                excluded += 1
+                continue
+            # 'Completely missing' means no directory or file at the destination.
+            # Never inspect, repair, validate or contact a remote for existing paths.
+            if target.exists() or target.is_symlink():
+                if target.is_symlink() or not (target / '.git').exists():
+                    print(f"[Terminal clone all] FAILED {name}: existing path is not a Git checkout: {target}; "
+                          "repair it explicitly; no overwrite performed", file=sys.stderr, flush=True)
+                    failures.append(name)
+                    continue
+                print(f"[Terminal clone all] SKIP {name}: already exists {target}", flush=True)
+                skipped += 1
+                continue
+            # Imported external projects also clone from their CinterForge GitHub
+            # copies after `fork all`; GitLab upstream remains authoritative in CSV.
+            source = f"https://github.com/{SOURCE_ORGANIZATION}/{_source_destination_for(name, repo_name)}.git"
+            try:
+                print(f"[Terminal clone all] CLONE {name}: {source} -> {target}", flush=True)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                _source_clone_without_lfs_smudge(source, target)
+                cloned += 1
+            except (RuntimeError, OSError) as exc:
+                print(f"[Terminal clone all] FAILED {name}: {exc}", file=sys.stderr, flush=True)
+                failures.append(name)
+        print(f"[Terminal clone all] {'DRY RUN ' if args.dry_run else ''}SUMMARY: "
+              f"clone={cloned} existing={skipped} prebuilt={excluded} failed={len(failures)}", flush=True)
+        return 1 if failures else 0
+    key = args.repository.casefold().replace(" ", "").replace("-", "")
+    if key not in repositories:
+        raise RuntimeError(f"Unknown Terminal source repository {args.repository!r}; available: {', '.join(sorted(repositories))}")
+    url, repo_name, mirror, acquisition = repositories[key]
+    if acquisition == "prebuilt":
+        print(f"[Cinter {args.action}] {args.repository}: prebuilt components; fork/clone not applicable.", flush=True)
+        print(f"[Cinter {args.action}] Use ./Cinter setup {args.repository.replace(chr(32), chr(45)).lower()} <mac|linux|win> for the acquisition policy.", flush=True)
+        return 0
+    # Clone never modifies a pre-existing target, including a partial checkout.
+    # Check this before network access, GitHub verification, or authentication.
+    target = SOURCE_WORKSPACE_ROOT / _source_destination_for(key, repo_name)
+    if args.action == "clone" and (target.exists() or target.is_symlink()):
+        branch = "unknown"
+        if (target / ".git").exists():
+            probe = subprocess.run(["git", "-C", str(target), "branch", "--show-current"],
+                                   text=True, capture_output=True, check=False)
+            if probe.returncode == 0:
+                branch = probe.stdout.strip() or "detached"
+        print(f"[Terminal clone] SKIP {args.repository}: target already exists {target} (unchanged); "
+              f"branch={branch}, requested={SOURCE_DEVELOPMENT_BRANCH}", flush=True)
+        return 0
+    fork_source = mirror or url
+    external = _source_external_git_source(url, mirror)
+    upstream = None if external else _source_github_path(fork_source)
+    destination_name = f"{SOURCE_ORGANIZATION}/{_source_destination_for(key, repo_name)}"
+    destination_url = f"https://github.com/{destination_name}"
+    if args.action == "fork" and external:
+        target = SOURCE_WORKSPACE_ROOT / _source_destination_for(key, repo_name)
+        if args.dry_run:
+            print(f"[Terminal fork] DRY RUN: prepare current source {url} -> {target} (no GitHub push)", flush=True)
+        else:
+            _source_prepare_external_source(url, repo_name, key)
+        return 0
+    if args.dry_run:
+        print(f"[Cinter {args.action}] DRY RUN: CSV upstream: {url}", flush=True)
+        if mirror:
+            print(f"[Cinter {args.action}] DRY RUN: official GitHub fork source: {mirror}", flush=True)
+        if args.action == "fork":
+            print(f"[Terminal fork] DRY RUN: fork {fork_source} -> {destination_url}", flush=True)
+        else:
+            print(f"[Terminal clone] DRY RUN: clone {destination_url} -> {SOURCE_WORKSPACE_ROOT / _source_destination_for(key, repo_name)}; create/checkout {SOURCE_DEVELOPMENT_BRANCH} branch", flush=True)
+        return 0
+    if args.action == 'clone':
+        # Cloning an already-created CinterForge repository needs only git;
+        # do not require GitHub CLI or edit remote branch state.
+        target.parent.mkdir(parents=True, exist_ok=True)
+        _source_clone_without_lfs_smudge(f'https://github.com/{destination_name}.git', target)
+        print(f'[Terminal clone] Cloned https://github.com/{destination_name} -> {target}')
+        return 0
+    if not shutil.which("gh"):
+        raise RuntimeError("GitHub CLI 'gh' is required for fork management; install it and run gh auth login")
+    _source_command("gh", "auth", "status")
+    first_party = upstream is not None and upstream.casefold() == destination_name.casefold()
+    if not external and not first_party and _source_gh_info(upstream) is None:
+        raise RuntimeError(f"Upstream GitHub repository unavailable: {upstream}")
+    existing = _source_gh_info(destination_name)
+    if args.action == "fork":
+        if first_party:
+            if existing is None:
+                raise RuntimeError(f"First-party repository missing: {destination_url}; cannot fork a repository from itself")
+            print(f"[Terminal fork] SKIP first-party repository: {destination_url}")
+            return 0
+        if existing is not None:
+            if not external:
+                _source_check_fork_existing(existing, upstream, destination_name)
+            print(f"[Terminal fork] SKIP: existing verified fork: {destination_url}", flush=True)
+            return 0
+        print(f"[Terminal fork] Creating {destination_url} from {fork_source}", flush=True)
+        _source_create_github_fork(upstream, repo_name, args.repository)
+        print(f"[Terminal fork] Created {destination_url}", flush=True)
+        return 0
+
+
+
+
+
+if __name__ == '__main__':
+    arguments = sys.argv[1:]
+    # A lifecycle invocation is always persisted before attempting expensive
+    # setup, build, stage, test, or publish operations. The worker uses the
+    # same script and owns the actual lifecycle and managed-service cleanup.
+    worker_command = os.environ.get(LOGGED_WORKER_MARKER)
+    same_worker = worker_command == json.dumps(arguments)
+    if arguments and arguments[0] in LOGGED_LIFECYCLE_ACTIONS and not same_worker:
+        raise SystemExit(_run_with_persistent_lifecycle_log(arguments))
+    try:
+        with _temporary_build_services(arguments):
+            raise SystemExit(main(arguments))
+    except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
+        print(f'[CinterForgeTerminal] {error}', file=sys.stderr)
+        for note in getattr(error, '__notes__', ()):
+            print(f'[CinterForgeTerminal] {note}', file=sys.stderr)
+        raise SystemExit(1)

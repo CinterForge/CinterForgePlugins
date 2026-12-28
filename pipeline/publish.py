@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import sys
 import tempfile
 
@@ -530,7 +531,82 @@ def _catalog_reports(builds: Path, manifest: dict, records: list[dict]) -> dict[
             for relative, value in reports.items()}
 
 
-def install(repo: Path, builds: Path, *, channel: str, scope: str) -> dict:
+def _release_card_records(records: list[dict]) -> list[dict]:
+    """Only the physical published Cards consumed by native application staging."""
+    by_path = {row['path']: row for row in records}
+    selected = []
+    for row in records:
+        relative = row['path']
+        if relative.startswith('Catalog/') and relative.removeprefix('Catalog/') in by_path:
+            full = by_path[relative.removeprefix('Catalog/')]
+            if any(row[key] != full[key] for key in ('bytes', 'sha256')):
+                raise RuntimeError(f'Catalog differs from full published Card: {relative}')
+            # Terminal consumes the full Card, not a separate listing copy.
+        elif relative.startswith(('Packs/', 'Templates/', 'Catalog/Packs/')):
+            selected.append(row)
+    return selected
+
+
+def _release_reports_current(builds: Path, reports: dict[str, bytes]) -> bool:
+    """Producer and receiver reports may use different valid payload paths."""
+    try:
+        for relative, data in reports.items():
+            actual, expected = _json(builds / relative), json.loads(data)
+            if relative.startswith('Templates/'):
+                def identity(report):
+                    return (report['payload_format'], sorted(
+                        (row['template'], str(Path(row['output']).resolve()),
+                         row['status'] in ('generated', 'unchanged'))
+                        for row in report['templates']))
+            else:
+                def identity(report):
+                    return report['schema'], sorted(row['content_id'] for row in report['packs'])
+            if identity(actual) != identity(expected):
+                return False
+        return True
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError):
+        return False
+
+
+def prepare_release_catalog(repo: Path, builds: Path) -> None:
+    """Prepare the existing published dependency before native Build, never republish it.
+
+    Reuse the last selected published channel (beta on a fresh checkout). When
+    producer outputs and receipt diverge, reconcile only the Cards and reports
+    needed by Terminal via the existing distribution receiver. No provider
+    databases, model acquisition, local-development promotion or user install.
+    """
+    path = _stage_target(builds, 'Packs/Manifest/plugins_distribution.json')
+    channel = 'beta'
+    records = None
+    try:
+        manifest = _json(path)
+        if manifest.get('channel') in CHANNELS:
+            channel = manifest['channel']
+        if manifest.get('local_development'):
+            raise RuntimeError('Local development catalog is not a publication')
+        records = _distribution_records(manifest, channel, 'Native')
+        reports = _catalog_reports(builds, manifest, records)
+        selected = _release_card_records(records)
+    except (FileNotFoundError, ValueError, KeyError, TypeError, RuntimeError) as exc:
+        print(f'[Plugins Setup] published Catalog needs preparation: {exc}', flush=True)
+        records = None
+    if records is not None:
+        for row in selected:
+            target = _stage_target(builds, _stage_relative('Native', row['path']))
+            if not target.is_file() or target.stat().st_size != row['bytes'] or _digest(target) != row['sha256']:
+                print(f'[Plugins Setup] refreshing published Card: {row["path"]}', flush=True)
+                break
+        else:
+            if _release_reports_current(builds, reports):
+                print(f'[Plugins Setup] CURRENT published {channel} Catalog', flush=True)
+                return
+            print('[Plugins Setup] refreshing published Catalog reports', flush=True)
+    result = install(repo, builds, channel=channel, scope='all', catalog_only=True)
+    print(f'[Plugins Setup] prepared published {channel} Catalog: {result["downloaded_objects"]} downloaded, {result["restored_objects"]} restored Cards', flush=True)
+
+
+def install(repo: Path, builds: Path, *, channel: str, scope: str, catalog_only: bool = False) -> dict:
     """Fetch only changed published files, verify before staging, no producer execution."""
     if channel not in CHANNELS or scope not in ('all', 'browser'):
         raise ValueError('Plugins Setup requires internal/beta and all/browser scope')
@@ -542,7 +618,7 @@ def install(repo: Path, builds: Path, *, channel: str, scope: str) -> dict:
     scratch_root = builds / 'Intermediates/Plugins/Setup'
     scratch_root.mkdir(parents=True, exist_ok=True)
     plans = {}
-    downloads = 0
+    downloads = restored = 0
     # Verify every selected manifest and all changed objects before replacing
     # any final staged file. A missing object or bad digest is a fatal error.
     with tempfile.TemporaryDirectory(prefix='download-', dir=scratch_root) as temporary:
@@ -554,9 +630,11 @@ def install(repo: Path, builds: Path, *, channel: str, scope: str) -> dict:
             records = _distribution_records(manifest, channel, family)
             if any(record['path'].startswith('Models/') for record in records):
                 raise RuntimeError('Legacy model payload distribution; republish without model weights')
+            if manifest.get('local_development'):
+                raise RuntimeError('Local development catalog is not a publication')
             reports = _catalog_reports(builds, manifest, records) if family == 'Native' else {}
             changes = []
-            for record in records:
+            for record in (_release_card_records(records) if catalog_only else records):
                 relative = _stage_relative(family, record['path'])
                 target = _stage_target(builds, relative)
                 if (target.is_file() and target.stat().st_size == record['bytes']
@@ -564,16 +642,27 @@ def install(repo: Path, builds: Path, *, channel: str, scope: str) -> dict:
                     continue
                 candidate = scratch / relative
                 candidate.parent.mkdir(parents=True, exist_ok=True)
-                r2._get_file(cfg, record['key'], candidate, expected_size=record['bytes'])
+                mirror = None
+                if catalog_only and record['path'].startswith(('Packs/', 'Templates/')):
+                    alias = _stage_target(builds, _stage_relative(family, 'Catalog/' + record['path']))
+                    if (alias.is_file() and alias.stat().st_size == record['bytes']
+                            and _digest(alias) == record['sha256']):
+                        mirror = alias
+                if mirror is not None:
+                    shutil.copyfile(mirror, candidate)
+                    restored += 1
+                else:
+                    r2._get_file(cfg, record['key'], candidate, expected_size=record['bytes'])
+                    downloads += 1
                 if candidate.stat().st_size != record['bytes'] or _digest(candidate) != record['sha256']:
                     raise RuntimeError(f'Plugins Setup checksum mismatch: {record["key"]}')
                 if target.suffix == '.jpg':
                     _jpeg(scratch, relative)
                 changes.append((candidate, target))
-                downloads += 1
             for relative, data in reports.items():
                 target = _stage_target(builds, relative)
-                if target.is_file() and target.read_bytes() == data:
+                if ((catalog_only and _release_reports_current(builds, {relative: data})) or
+                        (target.is_file() and target.read_bytes() == data)):
                     continue
                 candidate = scratch / relative
                 candidate.parent.mkdir(parents=True, exist_ok=True)
@@ -583,6 +672,11 @@ def install(repo: Path, builds: Path, *, channel: str, scope: str) -> dict:
         # Reconcile only generated Stage outputs owned by these manifests.
         removals = {}
         for family, (records, changes) in plans.items():
+            if catalog_only:
+                # This consumer owns only dependency preparation, not the full
+                # developer distribution or obsolete producer outputs.
+                removals[family] = []
+                continue
             receipt_path = scratch_root / f'{family}-manifest.json'
             expected = {_stage_relative(family, record['path']) for record in records}
             previous = set()
@@ -606,19 +700,25 @@ def install(repo: Path, builds: Path, *, channel: str, scope: str) -> dict:
                 os.replace(candidate, target)
             for target in removals[family]:
                 target.unlink(missing_ok=True)
+            if catalog_only:
+                continue
             receipt = manifest
             receipt_path = scratch_root / f'{family}-manifest.json'
             receipt_bytes = (json.dumps(receipt, indent=2, sort_keys=True) + '\n').encode('utf-8')
             if not receipt_path.is_file() or receipt_path.read_bytes() != receipt_bytes:
                 receipt_path.write_bytes(receipt_bytes)
-    _record_catalog(repo, builds, manifest, {record['path']: _stage_target(builds, _stage_relative('Native', record['path'])) for record in records})
+    if catalog_only:
+        from pipeline.payloads import write_json
+        write_json(builds / 'Packs/Manifest/plugins_distribution.json', manifest)
+    else:
+        _record_catalog(repo, builds, manifest, {record['path']: _stage_target(builds, _stage_relative('Native', record['path'])) for record in records})
     return {'channel': channel, 'downloaded_objects': downloads,
+            **({'restored_objects': restored} if catalog_only else {}),
             'products': {family: len(records) for family, (records, _) in plans.items()}}
 
 
 def _record_catalog(repo: Path, builds: Path, manifest: dict, products: dict) -> None:
     """Mirror only installer Cards into native Catalog; never install selections."""
-    import shutil
     sys.path.insert(0, str(repo.parent / 'CinterForgeServer'))
     try:
         from cf.io.CinterIO import application_root

@@ -158,7 +158,15 @@ Receive/update published products on another developer machine:
 ```
 
 Setup downloads missing or hash-changed products, verifies them, and restores
-Stage and its catalog reports. The storage contract is:
+Stage and its catalog reports. Native Terminal release Setup invokes the same
+receiver for its Card dependency before the cached Setup gate. A valid local
+publication is reused without network I/O; otherwise the last selected
+published channel (beta by default) supplies the missing or divergent Cards.
+Verified local full-Card aliases are reused before downloading. This scoped
+preparation does not acquire databases/models, run the Plugins producer,
+publish, remove unrelated generated outputs, or change the user's Catalog.
+Local development catalogs are never promoted into release artifacts.
+The storage contract is:
 
 - `Builds/Packs/Built`: complete built Pack Cards (producer only).
 - `Builds/Packs/Staged`: verified complete Pack Cards.

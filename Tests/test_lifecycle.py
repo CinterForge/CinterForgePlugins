@@ -556,7 +556,10 @@ class PluginsLifecycleTests(unittest.TestCase):
             spec = importlib.util.spec_from_file_location('received_card_catalog', terminal_source)
             terminal = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(terminal)
-            terminal.stage_card_catalog(recipient, self.root / 'TerminalStage')
+            policy = self.repo / 'Templates/Ownership.json'
+            policy.write_text(json.dumps({'schema': 'cinterforge.template-ownership.v1',
+                'templates': {'Test': {'kind': 'pack_member', 'owner': 'PACK-Test'}}}))
+            terminal.stage_card_catalog(recipient, self.root / 'TerminalStage', ownership_path=policy)
             self.assertEqual((self.root / 'TerminalStage/Packs/PACK-Test.jpg').read_bytes(), b'\xff\xd8\xffpayload')
             self.assertEqual((self.root / 'TerminalStage/Templates/Test.jpg').read_bytes(), b'\xff\xd8\xfftemplate')
             r2._get_file.reset_mock()
@@ -570,6 +573,52 @@ class PluginsLifecycleTests(unittest.TestCase):
             self.assertEqual(r2._get_file.call_count, 1)
             self.assertEqual(sorted(path.name for path in (recipient / 'Intermediates/Plugins/Setup').iterdir()),
                              ['Native-manifest.json'])
+
+            # A producer that just published must be reused without contacting
+            # R2, changing its Build reports or replacing unrelated local data.
+            report = self.builds / 'Packs/Manifest/pack_dlc_manifest.json'
+            original_report = report.read_bytes()
+            r2.reset_mock()
+            publish.prepare_release_catalog(self.repo, self.builds)
+            r2.assert_not_called()
+            r2._request.assert_not_called()
+            r2._get_file.assert_not_called()
+            self.assertEqual(report.read_bytes(), original_report)
+
+            # Reproduce the failure at the real Terminal Card Stage, then
+            # recover in the owning Setup boundary on the same invocation.
+            output = self.builds / 'Templates/Output/Test.jpg'
+            output.write_bytes(b'\xff\xd8\xffTEMPLATE')
+            with self.assertRaisesRegex(RuntimeError, 'Generated Card differs from published Plugins manifest'):
+                terminal.stage_card_catalog(self.builds, self.root / 'FailedStage', ownership_path=policy)
+            r2.reset_mock()
+            publish.prepare_release_catalog(self.repo, self.builds)
+            self.assertEqual(output.read_bytes(), b'\xff\xd8\xfftemplate')
+            self.assertEqual(r2._get_file.call_count, 1)
+            self.assertEqual(report.read_bytes(), original_report)
+            self.assertEqual((self.builds / 'Templates/Output/Obsolete.jpg').read_bytes(), b'old')
+            terminal.stage_card_catalog(self.builds, self.root / 'RepairedStage', ownership_path=policy)
+            self.assertEqual((self.root / 'RepairedStage/Templates/Test.jpg').read_bytes(), output.read_bytes())
+
+            # The receiver's verified duplicate restores the same published
+            # bytes without downloading the large Card again. Repair missing
+            # generation metadata in the same preparation and keep the user
+            # Catalog untouched. A subsequent invocation does no network I/O.
+            target = recipient / 'Templates/Output/Test.jpg'
+            target.unlink()
+            (recipient / 'Templates/Manifest/template_generation_report.json').unlink()
+            installed_face = self.native / 'Catalog/Templates/Test.jpg'
+            installed_face.write_bytes(b'personal catalog fixture')
+            r2.reset_mock()
+            publish.prepare_release_catalog(self.repo, recipient)
+            r2._get_file.assert_not_called()
+            self.assertEqual(target.read_bytes(), b'\xff\xd8\xfftemplate')
+            self.assertEqual(installed_face.read_bytes(), b'personal catalog fixture')
+            terminal.stage_card_catalog(recipient, self.root / 'RestoredStage', ownership_path=policy)
+            r2.reset_mock()
+            publish.prepare_release_catalog(self.repo, recipient)
+            r2._request.assert_not_called()
+            r2._get_file.assert_not_called()
 
     def test_channel_setup_rejects_unsafe_manifest_and_bad_download(self):
         from pipeline import publish
