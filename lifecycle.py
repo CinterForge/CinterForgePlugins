@@ -451,6 +451,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.product == 'UCReg':
         if args.channel or args.dry_run or args.rag_topics or args.scope != 'all':
             parser.error('UCReg has an independent live lifecycle without distribution channels')
+        if args.phase in ('all', 'publish'):
+            subprocess.run([sys.executable, '-B', str(repo.parent / 'CinterForgeServer/cf/hosted/federation_publish.py')], check=True)
         run_ucreg(args.phase, repo, builds)
         return 0
     if args.rag_topics and (args.phase != 'setup' or args.scope != 'all'):
@@ -460,6 +462,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.phase == 'all':
         if args.product != 'publish' or not args.channel or args.dry_run:
             parser.error('use all all publish internal|beta')
+        subprocess.run([sys.executable, '-B', str(repo.parent / 'CinterForgeServer/cf/hosted/federation_publish.py')], check=True)
         # Run the owning Setup graph before consuming its outputs. Existing
         # producers decide whether acquisition, RAG and the Cinter
         # BuiltIn model need preparation; optional models remain separate.
@@ -482,6 +485,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.phase == 'publish':
         if args.product not in ('plugins', 'all') or not args.channel or args.dry_run:
             parser.error('use publish plugins internal|beta')
+        subprocess.run([sys.executable, '-B', str(repo.parent / 'CinterForgeServer/cf/hosted/federation_publish.py')], check=True)
         from pipeline.publish import publish
         result = publish(repo, builds, channel=args.channel, scope=args.scope)
         print(f'[Plugins publish] {json.dumps(result, sort_keys=True)}', flush=True)
